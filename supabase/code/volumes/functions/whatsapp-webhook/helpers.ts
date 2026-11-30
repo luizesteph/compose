@@ -477,6 +477,12 @@ const PEDE_CANCELAR_URG_RE = /(?<![\p{L}])(cancel\p{L}*|desmarc\p{L}*|desist\p{L
 const PEDE_REMARCAR_URG_RE = /(?<![\p{L}])(remarc\p{L}*|reagend\p{L}*|desmarc\p{L}*|cancel\p{L}*)(?![\p{L}])/iu;
 const MELHOROU_URG_RE = /(?<![\p{L}])(melhorou|melhorei|estou melhor|t[ôo] melhor|a dor passou|j[áa] passou)(?![\p{L}])/iu;
 const PIOROU_URG_RE = /(?<![\p{L}])(pior|piorou|piorando|n[ãa]o melhorou|n[ãa]o passou)(?![\p{L}])/iu;
+// EMERGÊNCIA DO TRABALHO NÃO É URGÊNCIA CLÍNICA (30/11, Mauro 27/11: "estou com uma emergência
+// para atender às 11 h. Continua sem possibilidade para às 12 h?" ouviu "procure um
+// pronto-socorro"). A emergência é de outro ("para atender", "no trabalho", "profissional"). Só a
+// palavra; dor na frase e os outros padrões seguem disparando. Em 60 dias, 1 mensagem (a dele).
+const EMERGENCIA_DO_TRABALHO_RE =
+  /(?<![\p{L}])(?:emerg[eê]ncia|urg[eê]ncia)\s+(?:(?:para|pra)\s+atender|no\s+trabalho|profissional)(?![\p{L}])/iu;
 
 function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   if (!p.test(t)) return false;
@@ -493,6 +499,7 @@ function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   if (i === 1 && PEDE_REMARCAR_URG_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
   // i === 0 é o padrão da palavra "urgente/urgência/emergência"
   if (i === 0 && URGENCIA_NEGADA_RE.test(t)) return false;
+  if (i === 0 && EMERGENCIA_DO_TRABALHO_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
   // "consultando pra uma amiga que TEVE uma emergência" (13/10, Ellise): a emergência é
   // de outra pessoa / já passou — não é a pessoa da conversa em crise agora
   // "Tive uma CERTA emergência hj pela manha, precisamos reagendar" (24/11, Fabio) — o
@@ -3259,13 +3266,19 @@ const _VOLTA_DA_CONSULTA_RE =
 const _ATRASO_NAO_E_AVISO_RE =
   /\?|\b(remarc|desmarc|cancel|reagend|antecip|adiant|outro\s+hor[aá]rio|mais\s+tarde|n[aã]o\s+(vou|vamos|irei)\s+(conseguir|poder)|n[aã]o\s+conseguirei|n[aã]o\s+consigo\s+(ir|comparecer|mais|nesse|neste|nessa|nesta)\b|gostaria\s+de\s+saber|queria\s+saber|ser[aá]\s+que|caso\s+eu|me\s+atende)/iu;
 
+// "CHEGANDO EM 10 MINUTOS" (30/11, Dani 27/11 17h01: "Apenas pra informar que estou chegando em
+// 10 minutos" foi para a recepção "confirmar se dá para te atender" e ninguém respondeu). Com os
+// minutos ditos, o aviso entra no "pode vir" de até 20 min. Só com número de minutos (sem ele,
+// "estou chegando" segue para a recepção — regra de atendimento do dono). Em 60 dias, 1 mensagem.
+const _CHEGANDO_EM_N_RE = /\bchegando\s+em\s+\d{1,2}\s*(?:min|minutos)\b/iu;
+
 export function ehAvisoDeAtraso(texto: unknown): boolean {
   const t = String(texto ?? "").trim();
   if (!t || t.length > 200) return false;
   // "Vou atrasar uns 20 min, tudo bem?" (27/10, Bruna Fialho) é aviso: o "?" é só cortesia
   const semCortesia = t.replace(/[\s,.!]*(tudo\s+bem|ok|t[áa]\s+bom|beleza|sem\s+problema(s)?)\s*\?+\s*$/iu, "").trim();
   if (_ATRASO_NAO_E_AVISO_RE.test(semCortesia) || _VOLTA_DA_CONSULTA_RE.test(t)) return false;
-  return _ATRASO_RE.test(t);
+  return _ATRASO_RE.test(t) || _CHEGANDO_EM_N_RE.test(t);
 }
 
 /** Fala de atraso/trânsito a caminho da consulta (pergunta ou aviso). 08/10, Ketty. */
