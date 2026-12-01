@@ -177,6 +177,7 @@ import {
   precoDaConsulta,
   textoPrecoDaConsulta,
   ehAvisoDeAtraso,
+  dataParaFrenteNaViradaDoAno,
   TEXTO_AVISO_DE_ATRASO,
   TEXTO_CANCELAMENTO_NAO_CONCLUIDO,
   TEXTO_CONSULTA_JA_CANCELADA,
@@ -16154,6 +16155,16 @@ Deno.serve(async (req) => {
           };
         } else {
           classification = await classifyIntent(classificationMessage, LOVABLE_API_KEY, dynamicScript, enrichedHistory, clinicTokenId);
+        }
+
+        // VIRADA DO ANO (01/12, Christiane e Janaina 30/11): "13/01" escolhido em novembro vinha
+        // do classificador como janeiro do ano corrente, uma data que já passou.
+        {
+          const _viradaDoAno = dataParaFrenteNaViradaDoAno(classification.date, getTodayISO_SP());
+          if (_viradaDoAno) {
+            console.log(`[Webhook] data ${classification.date} é do ano que vem — ${_viradaDoAno}`);
+            classification.date = _viradaDoAno;
+          }
         }
 
         // Tema 1 (fallback deterministico de reagendar): se o classificador caiu em

@@ -318,6 +318,24 @@ export function addDaysToISO(iso: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+// VIRADA DO ANO (01/12/2026; Christiane 10h58 e Janaina 16h15 de 30/11). O classificador põe o
+// ano corrente em data dita sem ano: "13/01" escolhido em 30/11/2026 virou 2026-01-13, uma data
+// de dez meses atrás. A Julia respondeu "em 13/01 (terça) não tem horário" logo depois de
+// oferecer 13/01 (quarta), e o cadastro ia marcar no dia errado. Data do ano de hoje que, um ano
+// à frente, cai em até 120 dias (o alcance da agenda) é do ano que vem. Devolve a data
+// corrigida, ou null quando não há o que mexer. Em 60 dias: 8 mensagens, todas de 30/11.
+const ALCANCE_DA_VIRADA_DO_ANO_DIAS = 120;
+export function dataParaFrenteNaViradaDoAno(dataISO: unknown, hojeISO: string): string | null {
+  const m = String(dataISO ?? "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m || !/^\d{4}-\d{2}-\d{2}$/.test(String(hojeISO ?? ""))) return null;
+  if (m[1] !== hojeISO.slice(0, 4)) return null;
+  const candidata = `${Number(m[1]) + 1}-${m[2]}-${m[3]}`;
+  // a data tem de existir (31/02, 29/02 fora de ano bissexto)
+  if (addDaysToISO(candidata, 0) !== candidata) return null;
+  if (candidata > addDaysToISO(hojeISO, ALCANCE_DA_VIRADA_DO_ANO_DIAS)) return null;
+  return candidata;
+}
+
 export function nextOpenDayISO(todayISO: string, closedDates: string[]): string {
   const closed = new Set((closedDates || []).map((d) => String(d).slice(0, 10)));
   let candidate = todayISO;
@@ -3272,13 +3290,20 @@ const _ATRASO_NAO_E_AVISO_RE =
 // "estou chegando" segue para a recepção — regra de atendimento do dono). Em 60 dias, 1 mensagem.
 const _CHEGANDO_EM_N_RE = /\bchegando\s+em\s+\d{1,2}\s*(?:min|minutos)\b/iu;
 
+// "PODE SER QUE ATRASAMOS UNS 10 MINUTOS" (01/12, Lori 30/11 13h45: presa num congestionamento,
+// ouviu "vou encaminhar para a equipe" e depois "procure um pronto-socorro"). O atraso dito como
+// possibilidade ("pode ser que", "talvez", "acho que") não estava no leitor. Só com a palavra de
+// possibilidade na frente: "nos atrasamos ontem" é passado. Em 60 dias, 1 mensagem.
+const _TALVEZ_ATRASE_RE =
+  /\b(?:pode\s+ser\s+que|talvez|acho\s+que)\s+(?:eu\s+|a\s+gente\s+|n[oó]s\s+|nos\s+|me\s+)*(?:atrasamos|atrasemos|atrase)\b/iu;
+
 export function ehAvisoDeAtraso(texto: unknown): boolean {
   const t = String(texto ?? "").trim();
   if (!t || t.length > 200) return false;
   // "Vou atrasar uns 20 min, tudo bem?" (27/10, Bruna Fialho) é aviso: o "?" é só cortesia
   const semCortesia = t.replace(/[\s,.!]*(tudo\s+bem|ok|t[áa]\s+bom|beleza|sem\s+problema(s)?)\s*\?+\s*$/iu, "").trim();
   if (_ATRASO_NAO_E_AVISO_RE.test(semCortesia) || _VOLTA_DA_CONSULTA_RE.test(t)) return false;
-  return _ATRASO_RE.test(t) || _CHEGANDO_EM_N_RE.test(t);
+  return _ATRASO_RE.test(t) || _CHEGANDO_EM_N_RE.test(t) || _TALVEZ_ATRASE_RE.test(t);
 }
 
 /** Fala de atraso/trânsito a caminho da consulta (pergunta ou aviso). 08/10, Ketty. */
