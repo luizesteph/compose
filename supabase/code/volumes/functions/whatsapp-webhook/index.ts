@@ -16870,7 +16870,11 @@ Deno.serve(async (req) => {
                   : fallbackYear;
                 const wkRaw = stripAccents(String(lm[4] || "").toLowerCase().trim()).replace(/-?feira/, "").trim();
                 const wk = weekdayMap[wkRaw] ?? new Date(yy, mm - 1, dd).getDay();
-                const iso = `${yy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+                // VIRADA DO ANO NA LISTA OFERECIDA (02/12, Carol 01/12 07h17): a lista "13/01
+                // (quarta): 14:40…" virava 2026-01-13 e o "14:40" escolhido casava essa data, que já
+                // passou — "Em 13/01 (terça) não tem horário". Mesmo leitor da data do classificador.
+                const _isoDaLinha = `${yy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+                const iso = dataParaFrenteNaViradaDoAno(_isoDaLinha, getTodayISO_SP()) || _isoDaLinha;
                 const timesPart = String(lm[5] || "");
                 const timeRegex = /(\d{1,2})\s*[:h]\s*(\d{2})/g;
                 let tm: RegExpExecArray | null;
