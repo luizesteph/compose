@@ -501,6 +501,13 @@ const PIOROU_URG_RE = /(?<![\p{L}])(pior|piorou|piorando|n[ãa]o melhorou|n[ãa]
 // palavra; dor na frase e os outros padrões seguem disparando. Em 60 dias, 1 mensagem (a dele).
 const EMERGENCIA_DO_TRABALHO_RE =
   /(?<![\p{L}])(?:emerg[eê]ncia|urg[eê]ncia)\s+(?:(?:para|pra)\s+atender|no\s+trabalho|profissional)(?![\p{L}])/iu;
+// URGÊNCIA QUE JÁ FOI ATENDIDA (02/12, Ivone 01/12: "Vamos deixar pra janeiro?… precisei cuidar
+// de um dente hj em urgência e vou ficar uns dias sem poder ir" ouviu "procure um pronto-socorro"
+// e a consulta de amanhã ficou de pé). A urgência no passado ("precisei / tive que / fui atendida
+// … em urgência") já foi resolvida, em geral em outra área; o pedido é de agenda. Só a palavra;
+// dor na frase e os outros padrões seguem disparando.
+const URGENCIA_JA_ATENDIDA_RE =
+  /(?<![\p{L}])(?:precisei|precisou|tive\s+(?:que|de)|tivemos\s+que|fui\s+atendid\p{L}*)(?![\p{L}])[^.!?\n]{0,50}?(?<![\p{L}])(?:em|de|na)\s+(?:urg[eê]ncia|emerg[eê]ncia)(?![\p{L}])/iu;
 
 function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   if (!p.test(t)) return false;
@@ -518,6 +525,7 @@ function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   // i === 0 é o padrão da palavra "urgente/urgência/emergência"
   if (i === 0 && URGENCIA_NEGADA_RE.test(t)) return false;
   if (i === 0 && EMERGENCIA_DO_TRABALHO_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
+  if (i === 0 && URGENCIA_JA_ATENDIDA_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
   // "consultando pra uma amiga que TEVE uma emergência" (13/10, Ellise): a emergência é
   // de outra pessoa / já passou — não é a pessoa da conversa em crise agora
   // "Tive uma CERTA emergência hj pela manha, precisamos reagendar" (24/11, Fabio) — o
@@ -628,7 +636,9 @@ const FISIO_COMPARECIMENTO_RE =
 // "Pode confirmar os dias das seções", "Não estou achando o pedido das minhas
 // fisioterapia", nota fiscal. Os padrões abaixo são as formas REAIS dessas
 // mensagens; o padrão de quem quer começar continua sendo o padrão.
-const FISIO_NOTA_FISCAL_RE = /\b(nota\s+fiscal|nfs?-?e?|recibo)\b/i;
+// 02/12 (Vanessa 01/12: "solicitei uma nota com as 4 fisioterapias… para solicitação de reembolso…
+// A nota foi enviada?" recebeu a resposta do convênio): "nota" sozinha também é a nota fiscal.
+const FISIO_NOTA_FISCAL_RE = /\b(nota\s+fiscal|notas?|nfs?-?e?|recibo)\b/i;
 // "pedido de dez sessões", "pedido para fisioterapia", "o pedido das minhas fisio",
 // "novo pedido", "pedido atualizado", "me envie um pedido", "fazer essa solicitação"
 const FISIO_SESSAO_NOME = "(?:sess(?:[ãa]o|[õo]es)|se[çc](?:[ãa]o|[õo]es)|secao|secoes|fisio\\w*)";
@@ -2324,6 +2334,10 @@ export function janelaDeDatas(texto: unknown, hoje: string): JanelaDeDatas | nul
     const desde = new RegExp(`\\b(depois|apos|a partir)\\s+(?:do|de|da)?\\s*${ESPEC}`).exec(t);
     const emDiante = new RegExp(`\\b(?:do\\s+)?${ESPEC}\\s+em\\s+diante\\b`).exec(t);
     const ate = new RegExp(`\\b(ate|antes)\\s+(?:o\\s+|do\\s+|de\\s+)?${ESPEC}`).exec(t);
+    // OCUPADO ATÉ O DIA N (02/12, Renata Rico 01/12: "ele esta em provas ate dia 8" virou "até
+    // 08/12" e a Julia mostrou só 04/12; ela tinha pedido 9, 10 ou 11). Impedimento + "até" é o
+    // começo da janela, no dia seguinte.
+    const ateImpedido = new RegExp(`\\b(?:provas?|viagem|viajando|ferias|internad\\w*|nao\\s+(?:posso|consigo))\\b[^.!?]{0,30}?\\bate\\s+(?:o\\s+|do\\s+)?${ESPEC}`).exec(t);
     const entre = /\bentre\s+(?:os\s+dias\s+|o\s+dia\s+|dias?\s+)?(\d{1,2})(?:\/(\d{1,2}))?\s+e\s+(?:o\s+dia\s+|dia\s+)?(\d{1,2})(?:\/(\d{1,2}))?(?:\s+de\s+([a-z]+))?/.exec(t);
     const desdeRelativo = /\b(depois|apos|a partir)\s+(?:de\s+|do\s+|da\s+)?(depois\s+de\s+amanha|amanha|hoje)\b/.exec(t);
     if (desdeRelativo && !entre && !desde && !emDiante) {
@@ -2350,6 +2364,10 @@ export function janelaDeDatas(texto: unknown, hoje: string): JanelaDeDatas | nul
         j.fim = somaDias(j.inicio, JANELA_FAIXA_DIAS);
         j.rotulo = `a partir de ${ddmm(j.inicio)}`; faixaAchada = true;
       }
+    } else if (ateImpedido && lerEspec(ateImpedido, 1)) {
+      j.inicio = somaDias(lerEspec(ateImpedido, 1)!, 1);
+      j.fim = somaDias(j.inicio, JANELA_FAIXA_DIAS);
+      j.rotulo = `a partir de ${ddmm(j.inicio)}`; faixaAchada = true;
     } else if (ate) {
       const base = lerEspec(ate, 2);
       if (base) {
