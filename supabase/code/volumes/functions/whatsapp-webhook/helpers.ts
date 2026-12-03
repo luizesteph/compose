@@ -3643,12 +3643,15 @@ export function ehPerguntaConfirmaPaciente(texto: unknown): boolean {
 // cumprimento e cortesia em volta). Pergunta, condição, pedido de espera e qualquer
 // assunto a mais dão null — e null nunca autoriza marcação, troca nem cancelamento.
 // Conferido em 215 respostas reais (15/08 a 15/11) às perguntas de sim ou não da Julia.
+// 03/12: "no momento não", "por enquanto não", "por ora não" também são "não" (Jeferson,
+// 02/12: "No momento não, obrigado" à pergunta do particular ouviu a pergunta de novo;
+// em 60 dias, 11 mensagens mudam, todas recusas a "Deseja agendar?" e parecidas).
 const _RS_SIM =
   "(?:s+i+m+|s|ss|isso(?: mesmo| ai)?|exat[oa](?:mente)?|corret[oa]|cert[oa]|certinho|certissimo|pode(?: sim| ser| confirmar| marcar| agendar| fechar| remarcar| trocar| cancelar| desmarcar)?" +
   "|confirm[oa]|confirmad[oa]|confirmar|ok+|okay|okey|blz|beleza|claro(?: que sim)?|com certeza|positivo|perfeito|fechado|fechou|combinado|quero(?: sim)?|aceito" +
   "|e (?:sim|isso|ess[ae]|el[ae]|para el[ae]|pra el[ae]|a mesma|o mesmo|eu)|ess[ae](?: mesm[ao])?|sou eu(?: mesm[ao])?|eu mesm[ao]|a propria|o proprio|otimo|ta (?:bom|otimo|certo)|esta (?:bom|otimo|certo)|tudo (?:bem|certo)|show|maravilha)";
 const _RS_NAO =
-  "(?:n+a+o+|n|nn|negativo|nao e(?: el[ae]| ess[ae]| isso| eu)?|nao sou eu|agora nao|ainda nao|melhor nao|nao quero(?: mais)?|nao pode|nao precisa|nao posso|nao consigo|nao da|deixa(?: pra la| quieto)?|errado|incorreto)";
+  "(?:n+a+o+|n|nn|negativo|nao e(?: el[ae]| ess[ae]| isso| eu)?|nao sou eu|agora nao|ainda nao|melhor nao|(?:no|neste|nesse) momento nao|por (?:enquanto|ora) nao|nao quero(?: mais)?|nao pode|nao precisa|nao posso|nao consigo|nao da|deixa(?: pra la| quieto)?|errado|incorreto)";
 const _RS_CORTESIA = "(?:por favor|pfv|pfvr|por gentileza|obrigad[oa]s?|obg|brigad[oa]|muito obrigad[oa]|valeu|grat[oa]|julia|querida|moca|doutora|dra|dr|sr|sra|amor|linda|anjo)";
 const _RS_ABERTURA = "(?:oi+|ola+|opa|bom dia|boa tarde|boa noite|ah|entao|olha|bem)";
 const _RS_SIM_RE = new RegExp(`^(?:${_RS_ABERTURA} )*${_RS_SIM}(?: (?:${_RS_SIM}|${_RS_CORTESIA}))*$`);
@@ -4011,6 +4014,9 @@ const _VENDA_RE = [
   /\bperfil\s+gratuito\b/i, /\bmilh[õo]es\s+de\s+pacientes\b/i, /\besteja\s+vis[íi]vel\b/i, /\bportal\s+de\s+sa[úu]de\b/i,
   /\bpacientes\s+(buscam|procuram)\s+(seus|os\s+seus|por\s+seus)\s+servi[çc]os\b/i, /(?:^|\s)[ée]\s+uma\s+plataforma\b/i,
   /\bcadastro\s+[ée]\s+gratuito\b/i, /\bsem\s+mensalidade\b/i, /\bol[áa],?\s+equipe\s+d[ao]\b/i, /\bvimos\s+que\s+(a|o|voc[êe]s|sua)\b/i,
+  // 03/12 (relatório de 02/12: gestor de Google Ads e consultora de processos foram para a fila)
+  /\bgestor[ae]?\s+de\s+google\s+ads\b/i, /\ban[áa]lise\s+gratuita\b/i,
+  /\bconsultor[ae]?\s+de\s+processos\b/i, /\bmeu\s+portf[óo]lio\b/i,
 ];
 export function propostaComercial(texto: unknown): boolean {
   const t = String(texto ?? "");
