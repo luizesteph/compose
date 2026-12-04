@@ -238,6 +238,7 @@ import {
   medicoCitadoNoTexto,
   textoPerguntaConvenioCadastro,
   TEXTO_FISIO_PAGAMENTO,
+  textoFisioPagamento,
   RESPOSTA_DE_FALHA_RE,
   textoConsultaJaFeita,
   textoHorarioPreenchido,
@@ -298,6 +299,7 @@ import {
 } from "./avanceai.ts";
 import {
   sanitizeReply,
+  respostaDeEmojiParaDespedida,
   containsScheduleTerms,
   validateScheduleTerms,
   validateBookingDate,
@@ -11122,8 +11124,8 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
               // 13/10: quem pergunta do convênio recebe a resposta antes da tabela
               ? TEXTO_FISIO_CONVENIO
             : _intFisio === "pagamento"
-              // 15/10 (Suely): pix/valor de sessão já feita — a equipe manda
-              ? TEXTO_FISIO_PAGAMENTO
+              // 15/10 (Suely): pix/valor de sessão já feita — a equipe manda; 04/12 (Renata): boleto
+              ? textoFisioPagamento(currentMessageText || "")
             : _intFisio === "trabalho"
               // "Contratam fisio?" (29/09) é emprego — sem tabela de preço.
               ? "Vou passar sua mensagem para a nossa equipe, que te responde por aqui. 🙏"
@@ -18644,7 +18646,10 @@ Deno.serve(async (req) => {
         }
 
         // === SANITIZE REPLY: validate format before sending ===
-        const sanitized = sanitizeReply(replyText);
+        // 04/12 (ruth): emoji em resposta a despedida é resposta, não defeito (guards.ts)
+        const sanitized = respostaDeEmojiParaDespedida(replyText, finalMessage || "")
+          ? { valid: true, cleaned: String(replyText).trim() }
+          : sanitizeReply(replyText);
         if (!sanitized.valid) {
           console.log(`[Webhook] ⚠️ sanitizeReply rejected reply — using fallback`);
           // Try to transfer to human when reply is malformed

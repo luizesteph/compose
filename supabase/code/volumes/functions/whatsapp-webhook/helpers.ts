@@ -4017,6 +4017,8 @@ const _VENDA_RE = [
   // 03/12 (relatório de 02/12: gestor de Google Ads e consultora de processos foram para a fila)
   /\bgestor[ae]?\s+de\s+google\s+ads\b/i, /\ban[áa]lise\s+gratuita\b/i,
   /\bconsultor[ae]?\s+de\s+processos\b/i, /\bmeu\s+portf[óo]lio\b/i,
+  // 04/12 (relatório de 03/12: convite do "ECO DAY DA VIRADA" para gestores foi para a fila)
+  /\bempres[áa]rios,?\s+(gestores,?\s+)?e\s+profissionais\b/i, /\bvis[ãa]o\s+(mais\s+)?estrat[ée]gica\b/i,
 ];
 export function propostaComercial(texto: unknown): boolean {
   const t = String(texto ?? "");
@@ -4077,6 +4079,17 @@ export const TEXTO_EXAME_FEITO =
 // poderia enviar pix e valor?" recebeu a tabela de preço).
 export const TEXTO_FISIO_PAGAMENTO =
   "Já passei para a nossa equipe, que cuida da fisioterapia, te mandar o valor e o pix por aqui. 🙏";
+// 04/12 (relatório de 03/12, Renata: "parcelei em três vezes… não estou achando… os boletos"
+// ouviu "vamos te mandar o valor e o pix"). Quem fala de boleto ou parcela recebe o boleto.
+export const TEXTO_FISIO_BOLETO =
+  "Já passei para a nossa equipe, que cuida da fisioterapia, te mandar o boleto por aqui. 🙏";
+export function textoFisioPagamento(texto: unknown): string {
+  const t = stripAccents(String(texto ?? "").toLowerCase());
+  // "recebi um boleto" (Priscila 14/10, Luisa 27/10) conta o que chegou, não pede boleto
+  return /\b(boletos?|parcelas?)\b/.test(t) && !/\brecebi\s+(um|o)\s+boleto\b/.test(t)
+    ? TEXTO_FISIO_BOLETO
+    : TEXTO_FISIO_PAGAMENTO;
+}
 
 // CONVÊNIO NO CADASTRO, COM O HORÁRIO ESCOLHIDO (15/10, Márcio Cal: a pergunta saiu
 // sem lembrar o horário, ele parou e o horário ficou solto até a equipe marcar).

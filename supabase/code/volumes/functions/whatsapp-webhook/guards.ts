@@ -4,7 +4,7 @@
 // horarios (tokens de agenda so saem com respaldo verificado), pre-book guard
 // (fim de semana / fora do expediente) e dedup de respostas quase-identicas.
 // Extraido byte a byte do index.ts — comportamento identico. Sem @ts-nocheck.
-import { stripAccents, PROMESSA_DE_HUMANO_RE, MARCA_LIBERACAO_CONFERIDA, soAckOuAgradecimento, falaEsperaResposta, formatDateLabel, respostaSimOuNao, mensagemCitaHora, horaDoTexto } from "./helpers.ts";
+import { stripAccents, isClosingThanks, PROMESSA_DE_HUMANO_RE, MARCA_LIBERACAO_CONFERIDA, soAckOuAgradecimento, falaEsperaResposta, formatDateLabel, respostaSimOuNao, mensagemCitaHora, horaDoTexto } from "./helpers.ts";
 import { ehOrigemDoSite } from "../_shared/origem.ts";
 import { FRASE_ENCERRAMENTO, pertoDoEncerramento, expedienteAberto, fraseForaDoExpediente } from "../_shared/atendimento.ts";
 
@@ -226,6 +226,19 @@ export function ehCorrida(saidaAnteriorMs: number | null | undefined, chegouMs: 
   if (typeof saidaAnteriorMs !== "number" || !Number.isFinite(saidaAnteriorMs)) return false;
   if (typeof chegouMs !== "number" || !Number.isFinite(chegouMs)) return true; // sem a hora de chegada, o comportamento antigo
   return saidaAnteriorMs >= chegouMs;
+}
+
+// EMOJI EM RESPOSTA A EMOJI NÃO É DEFEITO (04/12, relatório de 03/12, ruth 13h19): depois de
+// confirmar a consulta ela mandou "👍🏻🙏"; a conversa ainda estava num estado de remarcação, a
+// Regra 9 não calou, o modelo respondeu "😊" e o sanitizeReply ("curta demais") trocou por
+// "tive uma dificuldade técnica, vou transferir" e passou a ficha para a equipe. Em 60 dias,
+// as 2 vezes que esse texto saiu foram isto (05/10 com "🙏" e 03/12). Só emoji, e só quando a
+// mensagem do paciente é despedida (isClosingThanks).
+export function respostaDeEmojiParaDespedida(resposta: unknown, mensagem: unknown): boolean {
+  if (typeof resposta !== "string") return false;
+  const r = resposta.trim();
+  if (!/^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\u200d|\ufe0f)+$/u.test(r)) return false;
+  return isClosingThanks(String(mensagem ?? ""));
 }
 
 export function sanitizeReply(text: unknown): { valid: boolean; cleaned: string } {
