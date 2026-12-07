@@ -694,6 +694,11 @@ const FISIO_CONSULTA_MEDICA_RE =
 // mensagens, as 2 de retorno ao médico.
 const FISIO_RETORNO_DEPOIS_DAS_SESSOES_RE =
   /\b(retomar|retornar|voltar)\b[^.!?]{0,20}?\b(apos|após)\b[^.!?]{0,30}?\b(sess|fisio)/iu;
+// 07/12 (Carlos Augusto 05/12: "estou em tratamento fisioterapia… precisava de uma avaliação
+// com especialista pé/tornozelo… Meu convênio é Med Sênior, vcs atendem?" recebeu 2 vezes a
+// resposta do convênio da fisio). Avaliação com especialista, ortopedista ou o Dr. é consulta.
+const FISIO_AVALIACAO_COM_MEDICO_RE =
+  /\bavalia[çc][ãa]o\s+(com|de)\s+(o\s+)?(especialista|ortopedista|dr)(?![\p{L}])/iu;
 // 08/10 (Omar: "Passei agora pouco com o Dr Felipe e acho que esqueceu de imprimir a
 // fisioterapia do COTOVELO DIREITO!" recebeu a tabela de preço): o médico esqueceu
 // o PEDIDO. "esqueceu/faltou/não me deu/imprimir … fisio" e "pedido para o cotovelo"
@@ -727,7 +732,7 @@ export function classificarPedidoDeFisioterapia(texto: unknown): IntencaoFisio {
   if (FISIO_EXAME_RE.test(t)) return "exame";
   // o recado do fisioterapeuta ao médico vem antes do resto: é conversa com a fisio
   if (FISIO_RECADO_RE.test(t)) return "falar_com_fisio";
-  if (FISIO_CONSULTA_MEDICA_RE.test(t) || FISIO_RETORNO_DEPOIS_DAS_SESSOES_RE.test(t)) return "consulta_medica";
+  if (FISIO_CONSULTA_MEDICA_RE.test(t) || FISIO_RETORNO_DEPOIS_DAS_SESSOES_RE.test(t) || FISIO_AVALIACAO_COM_MEDICO_RE.test(t)) return "consulta_medica";
   // RELATÓRIO, LAUDO OU ATESTADO DO MÉDICO (24/11, Ricardo Junior 23/11): pediu "um relatório
   // médico atualizado… para apresentar à empresa" numa mensagem que citava a fisioterapia que
   // faz em outra clínica e ouviu "pedido, guia ou renovação de sessões quem emite é o médico".
@@ -4019,6 +4024,8 @@ const _VENDA_RE = [
   /\bconsultor[ae]?\s+de\s+processos\b/i, /\bmeu\s+portf[óo]lio\b/i,
   // 04/12 (relatório de 03/12: convite do "ECO DAY DA VIRADA" para gestores foi para a fila)
   /\bempres[áa]rios,?\s+(gestores,?\s+)?e\s+profissionais\b/i, /\bvis[ãa]o\s+(mais\s+)?estrat[ée]gica\b/i,
+  // 07/12 (relatório de 04–06/12: convite do congresso do Cremesp ouviu "gostaria de marcar uma consulta?")
+  /\btrajet[óo]ria\s+profissional\b/i, /\bparticipa[çc][ãa]o\s+[ée]\s+(totalmente\s+)?gratuita\b/i,
 ];
 export function propostaComercial(texto: unknown): boolean {
   const t = String(texto ?? "");
