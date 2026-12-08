@@ -1188,6 +1188,33 @@ export function temLiberacaoConferida(...textos: unknown[]): boolean {
   return textos.some((t) => String(t ?? "").includes(MARCA_LIBERACAO_CONFERIDA));
 }
 
+// INFILTRAÇÃO JÁ LIBERADA NÃO PEDE DOCUMENTO (08/12, relatório de 07/12: Ricardo Henrique, Carol
+// Prado, Amanda e Lori responderam ao aviso de liberação e ouviram "pode enviar carteirinha, RG e
+// laudo"; a Carol respondeu "o último laudo já está com vocês"). A instrução da liberação conferida
+// diz "NÃO peça carteirinha, documento nem laudo", mas a instrução geral da infiltração manda
+// oferecer o envio "do que ainda faltar", e o modelo às vezes segue a segunda: 6 das 92 respostas
+// com a liberação conferida em 60 dias. Aqui é determinístico: se a resposta pede ou oferece o
+// envio de documento, sai o texto pronto. Sem a liberação conferida, nada muda.
+export const TEXTO_LIBERADA_SEM_DOCUMENTO =
+  "Sua infiltração já está liberada, então não precisa enviar nenhum documento. 😊 " +
+  // "Estou te encaminhando" de propósito: é a redação que `avisoDeEncerramento` reconhece (às 17h30 e à
+  // noite vira a frase do dono) — a transferência já aconteceu neste fluxo (`transferred_infiltracao`).
+  "Estou te encaminhando para a nossa equipe, que segue com o agendamento do procedimento por aqui.";
+// só "documento": nas 6 respostas reais a palavra estava lá ("documento pessoal", "algum documento");
+// "carteirinha" e "laudo" sozinhos saíram por não terem caso que os exigisse.
+const _DOC_DA_INFILTRACAO_RE = /\bdocumentos?\b/;
+const _PEDE_ENVIO_RE = /\bpode(ra)?\s+enviar\b/;
+
+/** Com a liberação conferida, a resposta que pede (ou oferece) o envio de documento vira o texto pronto. */
+export function semPedidoDeDocumentoNaLiberada(resposta: string, liberacaoConferida: boolean): string {
+  if (!liberacaoConferida || !resposta) return resposta;
+  const pede = String(resposta).split(/(?<=[.!?])\s+|\n+/).some((frase) => {
+    const t = stripAccents(frase.toLowerCase());
+    return _DOC_DA_INFILTRACAO_RE.test(t) && _PEDE_ENVIO_RE.test(t);
+  });
+  return pede ? TEXTO_LIBERADA_SEM_DOCUMENTO : resposta;
+}
+
 // ───────────────────────────────────────
 // O MODELO SÓ AFIRMA O QUE A AÇÃO FEZ (15/11/2026)
 // ───────────────────────────────────────

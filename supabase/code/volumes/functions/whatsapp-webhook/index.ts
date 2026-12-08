@@ -314,6 +314,7 @@ import {
   respostaFoiFalha,
   corrigirLinkDoMapa,
   naoConfirmaAutorizacao,
+  semPedidoDeDocumentoNaLiberada,
   semAfirmacaoDeAcaoNaoFeita,
   nenhumaAcaoFoiFeita,
   AVISO_NENHUMA_ACAO,
@@ -12290,7 +12291,13 @@ Responda APENAS com o texto da mensagem, sem aspas, sem prefixos, sem explicaç�
   }
 
   const result = _resultado;
-  const content = result.choices?.[0]?.message?.content;
+  // Infiltração liberada no PDF Visco não pede documento (08/12; Ricardo Henrique, Carol Prado, Amanda e
+  // Lori, 07/12: a instrução geral da infiltração manda oferecer o envio "do que ainda faltar"). É a
+  // primeira coisa feita com o texto do modelo: o texto pronto passa por todas as guardas abaixo.
+  const content = semPedidoDeDocumentoNaLiberada(
+    result.choices?.[0]?.message?.content,
+    temLiberacaoConferida(actionResult?.error, actionResult?.response, actionResult?.internal_instruction),
+  );
   if (!content) throw new Error("Empty AI response");
   // Strip markdown bold/italic formatting for natural WhatsApp messages
   // corrigirLinkDoMapa: o Luna corta o último caractere do link do Maps com prompt

@@ -4026,6 +4026,9 @@ const _VENDA_RE = [
   /\bempres[áa]rios,?\s+(gestores,?\s+)?e\s+profissionais\b/i, /\bvis[ãa]o\s+(mais\s+)?estrat[ée]gica\b/i,
   // 07/12 (relatório de 04–06/12: convite do congresso do Cremesp ouviu "gostaria de marcar uma consulta?")
   /\btrajet[óo]ria\s+profissional\b/i, /\bparticipa[çc][ãa]o\s+[ée]\s+(totalmente\s+)?gratuita\b/i,
+  // 08/12 (relatório de 07/12: "gerente de contas do Google" e amostras da Pequi Power foram para a fila)
+  /\bgerente\s+de\s+contas\b/i, /\ban[úu]ncios\s+do\s+google\b/i,
+  /\bcl[íi]nicas\s+selecionadas\b/i, /\blevar\s+(algumas\s+)?amostras\b/i,
 ];
 export function propostaComercial(texto: unknown): boolean {
   const t = String(texto ?? "");
