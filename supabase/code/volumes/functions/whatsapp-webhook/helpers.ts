@@ -530,7 +530,10 @@ function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   // de outra pessoa / já passou — não é a pessoa da conversa em crise agora
   // "Tive uma CERTA emergência hj pela manha, precisamos reagendar" (24/11, Fabio) — o
   // adjetivo no meio escondia o passado
-  if (i === 0 && /\b(teve|tive|tivemos|tiveram|houve|passou\s+por)\s+(uma\s+|um\s+)?((certa|pequena|leve|baita|grande|nova|outra)\s+)?(emerg[eê]ncia|urg[eê]ncia)/i.test(t)) return false;
+  // "acabei tendo uma urgência" (09/12, relatório de 08/12 item 4: Luiz O. 08/12 9h38 perdeu a
+  // consulta on-line "Trabalho com material médico e acabei tendo uma urgência" e ouviu "procure um
+  // pronto-socorro" duas vezes) — o mesmo passado, dito com "acabei/acabou tendo"
+  if (i === 0 && /\b(teve|tive|tivemos|tiveram|houve|passou\s+por|acab(?:ei|ou|amos|aram)\s+tendo)\s+(uma\s+|um\s+)?((certa|pequena|leve|baita|grande|nova|outra)\s+)?(emerg[eê]ncia|urg[eê]ncia)/i.test(t)) return false;
   // ...a não ser que fale de dor: "bastante dor no pé… raio-X ainda hoje… um pouco de
   // urgência… precisa de pedido médico?" (06/10) continua indo para gente na hora
   if (i === 0 && URGENCIA_ADMINISTRATIVA_RE.test(t) && !/(?<![\p{L}])(dor|dores|doendo|d[oó]i|machuc\p{L}*|inchad\p{L}*|inchou)(?![\p{L}])/iu.test(t)) return false;
@@ -3320,11 +3323,19 @@ const _CHEGANDO_EM_N_RE = /\bchegando\s+em\s+\d{1,2}\s*(?:min|minutos)\b/iu;
 const _TALVEZ_ATRASE_RE =
   /\b(?:pode\s+ser\s+que|talvez|acho\s+que)\s+(?:eu\s+|a\s+gente\s+|n[oó]s\s+|nos\s+|me\s+)*(?:atrasamos|atrasemos|atrase)\b/iu;
 
+// "BOM DIA, TUDO BEM? VOU ATRASAR UNS 10 MINUTINHOS" (09/12, relatório de 08/12 item 8: Daisy
+// 10h22, "Bom dia / Tudo wb / Bem? / Vou atrasar uns 10 minutinhos" — o lote juntou — foi para a
+// recepção "confirmar se dá para te atender" e ninguém respondeu). O "?" da saudação no começo
+// contava como pergunta e o aviso não era lido. Sai só a saudação do começo ("tudo bem?", com até
+// uma palavra no meio, para o "tudo wb bem?"); "?" depois do aviso segue valendo.
+const _SAUDACAO_COM_PERGUNTA_RE =
+  /^(?:(?:oi+|ol[aá]|bom\s+dia|boa\s+tarde|boa\s+noite)[\s,.!]*)*tudo\s+(?:\S+\s+)?(?:bem|bom|certo|ok)\s*\?+[\s,.!]*/iu;
+
 export function ehAvisoDeAtraso(texto: unknown): boolean {
   const t = String(texto ?? "").trim();
   if (!t || t.length > 200) return false;
   // "Vou atrasar uns 20 min, tudo bem?" (27/10, Bruna Fialho) é aviso: o "?" é só cortesia
-  const semCortesia = t.replace(/[\s,.!]*(tudo\s+bem|ok|t[áa]\s+bom|beleza|sem\s+problema(s)?)\s*\?+\s*$/iu, "").trim();
+  const semCortesia = t.replace(_SAUDACAO_COM_PERGUNTA_RE, "").replace(/[\s,.!]*(tudo\s+bem|ok|t[áa]\s+bom|beleza|sem\s+problema(s)?)\s*\?+\s*$/iu, "").trim();
   if (_ATRASO_NAO_E_AVISO_RE.test(semCortesia) || _VOLTA_DA_CONSULTA_RE.test(t)) return false;
   return _ATRASO_RE.test(t) || _CHEGANDO_EM_N_RE.test(t) || _TALVEZ_ATRASE_RE.test(t);
 }

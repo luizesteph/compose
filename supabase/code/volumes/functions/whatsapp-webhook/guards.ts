@@ -1324,3 +1324,46 @@ export const AVISO_NENHUMA_ACAO =
 export function nenhumaAcaoFoiFeita(acao: AcaoDaMensagem): boolean {
   return acao.status === "unknown_intent" || acao.intent === "unknown" || acao.intent === "identificar_por_nome";
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SAUDAÇÃO PARAFRASEADA APAGAVA A RESPOSTA (09/12/2026, relatório de 08/12 item 5: Marina 15h00,
+// "Meu pai queria saber se ele pode tomar alguma medicação pada dor", recebeu só "Oi! 👋 Eu sou a
+// Julia… Como posso te ajudar?" e teve de pedir atendente). A troca da saudação parafraseada pelo
+// greeting_template (P1 de 15–19/06) trocava a resposta INTEIRA sempre que ela tinha "eu sou" +
+// "Julia/assistente" + "ajuda/agendamento/dúvida" — com o conteúdo junto. O marcador que devia
+// poupar a resposta certa ficava vazio na CBT (nenhuma palavra do modelo tem duas maiúsculas e 5
+// letras), então a troca valia para tudo. Em 60 dias, 66 respostas viraram a saudação; em 10 o
+// paciente tinha perguntado algo (convênio SulAmérica ×2, OMINT, Porto, "ainda não fiz os exames,
+// qual sua recomendação", a medicação da Marina). Agora saem só as frases de saudação; se sobra
+// conteúdo, ele vai (a apresentação oficial é posta depois pela saudação de primeiro contato,
+// `buildColdOpenGreeting`, quando a conversa está fria); se não sobra, vai o modelo, como antes.
+// ─────────────────────────────────────────────────────────────────────────────
+const _APRESENTACAO_RE = /\b(eu\s+sou|sou\s+a|me\s+chamo)\b/i;
+const _NOME_DA_JULIA_RE = /\b(julia|assistente|virtual)\b/i;
+const _OFERTA_DE_AJUDA_RE = /\b(ajud[aá]|agendamento|d[uú]vida)\b/i;
+const _FRASE_DE_OFERTA_RE =
+  /^(?:(?:como|em\s+que)\s+posso\s+(?:te\s+|lhe\s+)?ajudar|posso\s+(?:te\s+|lhe\s+)?ajudar\s+com\s+agendamentos?|se\s+preferir\s+falar\s+com\s+(?:um|uma)\s+atendente)/iu;
+const _SO_CUMPRIMENTO_RE =
+  /^(?:oi+|ol[aá]|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem)(?:[\s,]+[\p{Lu}][\p{L}]*){0,3}$/u;
+
+function _fraseDeSaudacao(frase: string): boolean {
+  const s = frase.replace(/^[^\p{L}]+/u, "").replace(/[^\p{L}]+$/u, "");
+  if (_APRESENTACAO_RE.test(s) && _NOME_DA_JULIA_RE.test(s)) return true;
+  if (_FRASE_DE_OFERTA_RE.test(s)) return true;
+  return _SO_CUMPRIMENTO_RE.test(s.replace(/^(\p{L})/u, (c) => c.toLowerCase()));
+}
+
+export function semSaudacaoParafraseada(resposta: string, modelo: string | null | undefined): string {
+  const r = String(resposta ?? "");
+  const tpl = String(modelo ?? "").trim();
+  if (tpl.length <= 10) return r;
+  if (!(_APRESENTACAO_RE.test(r) && _NOME_DA_JULIA_RE.test(r) && _OFERTA_DE_AJUDA_RE.test(r))) return r;
+  const resto = r
+    .split("\n")
+    .map((linha) => linha.split(/(?<=[.!?])\s+/).filter((f) => !_fraseDeSaudacao(f)).join(" ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (resto.replace(/[^\p{L}]/gu, "").length < 15) return tpl;
+  return resto;
+}

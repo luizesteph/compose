@@ -315,6 +315,7 @@ import {
   corrigirLinkDoMapa,
   naoConfirmaAutorizacao,
   semPedidoDeDocumentoNaLiberada,
+  semSaudacaoParafraseada,
   semAfirmacaoDeAcaoNaoFeita,
   nenhumaAcaoFoiFeita,
   AVISO_NENHUMA_ACAO,
@@ -19131,27 +19132,16 @@ Deno.serve(async (req) => {
         // Defesa em profundidade — se o LLM gerou uma saudacao parafrasada que escapou
         // do greeting shortcut (ex: "assistente virtual da Clinica ortopedica com todas
         // as especialidades..."), substituir pelo texto oficial do clinic_info.greeting_template.
+        // 09/12 (Marina 08/12): a troca era da resposta INTEIRA, com o conteúdo junto (o marcador
+        // que devia poupar a resposta certa ficava vazio). Agora saem só as frases de saudação;
+        // sem conteúdo, vai o greeting_template — ver semSaudacaoParafraseada (guards.ts).
         try {
-          const tpl = String(clinicRef?.greeting_template || "").trim();
-          if (tpl.length > 10) {
-            const looksLikeGreeting =
-              /\b(eu\s+sou|sou\s+a|me\s+chamo)\b/i.test(replyText) &&
-              /\b(julia|assistente|virtual)\b/i.test(replyText) &&
-              /\b(ajud[aá]|agendamento|d[uú]vida)\b/i.test(replyText);
-            if (looksLikeGreeting) {
-              const tplWords = tpl
-                .replace(/[^\w\sÀ-ÿ]/g, " ")
-                .split(/\s+/)
-                .filter((w) => w.length >= 5 && /[A-ZÀ-Ý]/.test(w[0]));
-              const clinicMarker = tplWords.find((w) => /[A-ZÀ-Ý]{2,}/.test(w)) || "";
-              const replyHasMarker = clinicMarker && replyText.includes(clinicMarker);
-              if (!replyHasMarker) {
-                console.log(
-                  `[Webhook] 🔁 GREETING REWRITE — reply parafraseou saudacao, substituindo por greeting_template oficial (marker="${clinicMarker}")`,
-                );
-                replyText = tpl;
-              }
-            }
+          const _semSaud = semSaudacaoParafraseada(replyText, clinicRef?.greeting_template);
+          if (_semSaud !== replyText) {
+            console.log(
+              `[Webhook] 🔁 GREETING REWRITE — reply parafraseou saudacao (${_semSaud === String(clinicRef?.greeting_template || "").trim() ? "só saudação → greeting_template" : "saudação tirada, conteúdo mantido"})`,
+            );
+            replyText = _semSaud;
           }
         } catch (e) {
           console.log(`[Webhook] greeting rewrite error (non-blocking): ${(e as Error).message}`);
