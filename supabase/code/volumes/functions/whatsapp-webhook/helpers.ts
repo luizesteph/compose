@@ -207,8 +207,10 @@ export function pedeSairNoContextoDaLista(texto: unknown): boolean {
 // outra intenção e segue o fluxo normal de classificação.
 export const WAITLIST_ACCEPT_RE =
   /^\s*[^\p{L}\p{N}]*\s*(sim+|quero+|aceito|pode\s+ser|confirmo|confirmar|fechado|fechou|bora|vamos|claro|com\s+certeza|perfeito|[óo]timo|top|s)(?![\p{L}\p{N}])/iu;
+// Com cumprimento na frente (14/12, Joel 11/12: "Boa tarde !! Infelizmente não consigo ir tenho
+// compromisso") só vale a recusa inteira — "Bom dia! Não recebi a confirmação" é outro assunto.
 export const WAITLIST_DECLINE_RE =
-  /^\s*[^\p{L}\p{N}]*\s*(n[aã]o+(\s+(posso|quero|consigo|d[aá]|vai\s+dar|rola))?|infelizmente|n)(?![\p{L}\p{N}])/iu;
+  /^\s*[^\p{L}\p{N}]*\s*(n[aã]o+(\s+(posso|quero|consigo|d[aá]|vai\s+dar|rola))?|infelizmente|n)(?![\p{L}\p{N}])|^\s*(?:(?:oi+|ol[aá]|bom\s+dia|boa\s+tarde|boa\s+noite)[\s,.!]+)+(?:infelizmente(?!\p{L})|n[aã]o+\s+(?:posso|quero|consigo)(?!\p{L})|n[aã]o+\s*[.!]*\s*$)/iu;
 
 // Fechamento de ticket pós-agradecimento (caso 06/07): paciente
 // com booking/confirmação recente agradece e encerra — o ticket deve ser
@@ -509,6 +511,12 @@ const EMERGENCIA_DO_TRABALHO_RE =
 const URGENCIA_JA_ATENDIDA_RE =
   /(?<![\p{L}])(?:precisei|precisou|tive\s+(?:que|de)|tivemos\s+que|fui\s+atendid\p{L}*)(?![\p{L}])[^.!?\n]{0,50}?(?<![\p{L}])(?:em|de|na)\s+(?:urg[eê]ncia|emerg[eê]ncia)(?![\p{L}])/iu;
 
+// "NÃO CONSIGO IR, TENHO COMPROMISSO" É AGENDA (14/12, Joel 11/12: recusou assim a vaga da lista de
+// espera e ouviu "procure um pronto-socorro"). Sai só esse trecho: com dor na frase, ou outro "não
+// consigo" ("não consigo pisar"), segue urgência. Em 60 dias, 1 mensagem (a dele).
+const NAO_VAI_POR_COMPROMISSO_RE =
+  /\bn[aã]o\s+(?:consigo|posso)\s+ir\b[^.?!\n]{0,40}\bcompromisso\b/iu;
+
 function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   if (!p.test(t)) return false;
   if (PEDE_CANCELAR_URG_RE.test(t) && MELHOROU_URG_RE.test(t) && !PIOROU_URG_RE.test(t)) return false;
@@ -522,6 +530,7 @@ function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   // remarcar/cancelar e sem dor na frase é agenda; dor, fratura, febre seguem disparando
   // nos outros padrões. Em 60 dias, 2 mensagens assim: esta, e uma com "muita dor" (fica).
   if (i === 1 && PEDE_REMARCAR_URG_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
+  if (NAO_VAI_POR_COMPROMISSO_RE.test(t) && !_DOR_NA_FRASE_RE.test(t) && !p.test(t.replace(NAO_VAI_POR_COMPROMISSO_RE, " "))) return false;
   // i === 0 é o padrão da palavra "urgente/urgência/emergência"
   if (i === 0 && URGENCIA_NEGADA_RE.test(t)) return false;
   if (i === 0 && EMERGENCIA_DO_TRABALHO_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
@@ -2996,12 +3005,16 @@ const ROBO_DE_ATENDIMENTO_RE =
   /\b(sou\s+(o|a)\s+assistente\s+virtual|atendimento\s+eletr[oô]nico|digite\s+(o\s+n[uú]mero|uma?\s+op[cç][aã]o)|escolha\s+uma\s+op[cç][aã]o|selecione\s+uma\s+das\s+op[cç][oõ]es|protocolo\s+de\s+atendimento\s+n[uú]?|central\s+de\s+atendimento\s+da)\b/i;
 const ROBO_DE_ATENDIMENTO_URA_RE =
   /selecione\s+a\s+\*?op[cç][aã]o\s+desejada|visualizar\s+menu|preciso\s+que\s+voc[eê]\s+escolha\s+uma\s+op[cç][aã]o|ainda\s+n[aã]o\s+captei\s+nenhuma\s+resposta|como\s+voc[eê]\s+n[aã]o\s+est[aá]\s+respondendo,?\s+vou\s+finalizar|reiniciar\s+o\s+atendimento,?\s+[eé]\s+s[oó]\s+enviar/i;
+// ROBÔ DA CLARO (14/12, visita técnica da internet da clínica em 11/12: 8 respostas da Julia em 4
+// minutos, até o disjuntor passar para a fila). Duas frases assim e a conversa inteira é dele.
+const ROBO_DE_OPERADORA_RE =
+  /\baqui\s+[eé]\s+[oa]\s+assistente\s+virtual\b|\b(?:app|site|acesse\s+o)\s+minha\s+claro\b|tive\s+um\s+problema\s+para\s+enviar\s+a\s+pr[oó]xima\s+mensagem/i;
 
 /** A mensagem tem assinatura de robô de atendimento (e não cita a Julia nem a CBT)? */
 export function pareceRoboDeAtendimento(texto: unknown): boolean {
   const t = String(texto ?? "");
   if (!t || /\b(julia|cbt)\b/i.test(t)) return false;
-  return ROBO_DE_ATENDIMENTO_RE.test(t) || ROBO_DE_ATENDIMENTO_URA_RE.test(t);
+  return ROBO_DE_ATENDIMENTO_RE.test(t) || ROBO_DE_ATENDIMENTO_URA_RE.test(t) || ROBO_DE_OPERADORA_RE.test(t);
 }
 
 /** Motivo gravado quando a Julia cala para um robô — a contagem por conversa lê este texto. */
@@ -4040,6 +4053,12 @@ const _VENDA_RE = [
   // 08/12 (relatório de 07/12: "gerente de contas do Google" e amostras da Pequi Power foram para a fila)
   /\bgerente\s+de\s+contas\b/i, /\ban[úu]ncios\s+do\s+google\b/i,
   /\bcl[íi]nicas\s+selecionadas\b/i, /\blevar\s+(algumas\s+)?amostras\b/i,
+  // 14/12 (relatório de 11–13/12: vendedor da Coreolis foi para a fila; propaganda de remédio
+  // "Olá, Dr.(a)!… digite SAIR" e os convites do Cremesp ouviram "gostaria de agendar uma consulta?")
+  /\bequipe\s+comercial\b/i, /\bapresentar\s+nosso\s+cat[áa]logo\b/i,
+  /\bdr\.?\s*\(a\)/i, /\bcaso\s+n[ãa]o\s+deseje\s+mais\s+receber\s+mensagens\b/i,
+  /\bcongresso\b[\s\S]{0,40}\bcremesp\b|\bcremesp\b[\s\S]{0,60}\bcongresso\b/i,
+  /\bvagas\s+(s[ãa]o\s+limitadas|est[ãa]o\s+(se\s+esgotando|acabando))/i,
 ];
 export function propostaComercial(texto: unknown): boolean {
   const t = String(texto ?? "");
