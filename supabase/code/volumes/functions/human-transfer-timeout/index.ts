@@ -42,7 +42,7 @@ import {
   decidirResgate,
   MARCA_RESGATADA,
 } from "../_shared/atendimento.ts";
-import { classificarUrgencia } from "../whatsapp-webhook/helpers.ts";
+import { classificarUrgencia, dorDoPaciente } from "../whatsapp-webhook/helpers.ts";
 import { atendenteDesativada } from "../whatsapp-webhook/avanceai.ts";
 
 import { chamadaDeCronAutorizada } from "../_shared/cron.ts";
@@ -1143,6 +1143,7 @@ async function resgatarMensagensParadas(
       donoEhAdmin: !!(donoId && admins?.has(donoId)),
       donoNome: String(ultimaDoPaciente?.raw_payload?.ticket?.user?.name || ""),
       foraDaClinica: await atendentesForaHoje(supabase, cl.id),
+      ehDor: dorDoPaciente,
       mensagens: lista.map((m) => ({
         id: m.id,
         created_at: m.created_at,

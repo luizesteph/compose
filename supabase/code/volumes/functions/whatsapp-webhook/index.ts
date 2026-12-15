@@ -90,6 +90,7 @@ import {
   medicoDaConsultaCancelada,
   semDataHerdadaDepoisDeCancelar,
   consultaDoNumero,
+  urgenciaVenceAPalavraChave,
   pedidoDeNovaMarcacao,
   filtrarPeloPeriodo,
   textoSemHorarioNoPeriodo,
@@ -126,6 +127,9 @@ import {
   textoCadastroPeloNome,
   TEXTO_CPF_NAO_ACHADO_DE_NOVO,
   tipoDeRaioXEspecifico,
+  assuntoDeTeleconsulta,
+  TEXTO_TELECONSULTA,
+  TEXTO_TELECONSULTA_MARCADA,
   textoRaioXTipoEquipe,
   convenioSoReembolsoPerguntado,
   textoConvenioReembolsoPosMarcacao,
@@ -223,6 +227,9 @@ import {
   TEXTO_PROCEDIMENTO_LIBERADO,
   perguntaFazRaioXNoLocal,
   TEXTO_RAIO_X_NO_LOCAL,
+  textoExameQueNaoFazemos,
+  fisioterapiaQueNaoFazemos,
+  TEXTO_SEM_FISIOTERAPIA_PELVICA,
   falaDeAtraso,
   convenioPorPalavra,
   perguntaConvenioPortoSeguro,
@@ -246,6 +253,11 @@ import {
   convenioAtendidoPerguntado,
   textoCpfNaoEncontradoConsulta,
   medicoCitadoDiferente,
+  medicosCitadosNoTexto,
+  medicoParecido,
+  consultaDaPerguntaDeCancelar,
+  mensagemSeparaConsultas,
+  mensagemApontaOutraConsulta,
   medicoCitadoNoTexto,
   textoPerguntaConvenioCadastro,
   TEXTO_FISIO_PAGAMENTO,
@@ -261,6 +273,7 @@ import {
   TEXTO_FISIO_DOCUMENTO_MEDICO,
   TEXTO_FISIO_DUVIDA_MEDICA,
   TEXTO_PROPOSTA_COMERCIAL,
+  propagandaEmMassa,
   perguntaSobreProntoAtendimento,
   TEXTO_SEM_PRONTO_ATENDIMENTO,
   avisaExameFeito,
@@ -7077,9 +7090,25 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
         // disso, quem decide é a lista de consultas de pé lida do Amigo, cruzada com o que o
         // paciente escreveu (dia, número da lista, "sim" à pergunta que nomeou a consulta).
         const _datasDitasC = datasCitadas(currentMessageText, _hojeC).filter((d) => d >= _hojeC);
+        // O atalho só vale quando NADA na conversa aponta outra consulta (revisão adversarial
+        // 14/12): todos os dias citados são o da confirmação; a frase não separa "a que fica" da
+        // "que sai" nem diz "a outra"; o médico citado é o da confirmação; e, se a última da Julia
+        // era a pergunta "Quer que eu cancele…", ela nomeou ESTA consulta.
+        const _iniConfC = String(_daConfirmacaoC?.inicio || "").replace(" ", "T").slice(0, 16);
+        const _medCitadosC = medicosCitadosNoTexto(currentMessageText);
         const _viaConfirmacaoC = !!(attId && _daConfirmacaoC?.inicio) &&
           !_ultimaDaJuliaC.includes(LISTA_CANCELAR_MARCA) &&
-          (_datasDitasC.length === 0 || _datasDitasC.includes(String(_daConfirmacaoC?.inicio || "").slice(0, 10)));
+          _datasDitasC.every((d) => d === _iniConfC.slice(0, 10)) &&
+          !mensagemSeparaConsultas(currentMessageText) &&
+          // outra hora, outro período ou "a da semana que vem" (rodada 2 da revisão, 15/12)
+          !mensagemApontaOutraConsulta(currentMessageText, { dataISO: _iniConfC.slice(0, 10), hora: _iniConfC.slice(11, 16), medico: String(_daConfirmacaoC?.medico || "") }, _hojeC) &&
+          (!_medCitadosC.length || !_daConfirmacaoC?.medico || _medCitadosC.some((m) => medicoParecido(m, String(_daConfirmacaoC?.medico || "")))) &&
+          (!_ultimaDaJuliaC.includes(PERGUNTA_CANCELAR_MARCA) ||
+            !!consultaDaPerguntaDeCancelar(
+              _ultimaDaJuliaC,
+              [{ id: String(attId), inicio: _iniConfC, medico: String(_daConfirmacaoC?.medico || "") }],
+              _hojeC,
+            ));
         if (_viaConfirmacaoC) {
           _attEscolhido = { id: attId, start_date: _daConfirmacaoC.inicio, user: { name: _daConfirmacaoC.medico || "" } };
         }
@@ -7189,6 +7218,9 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
               mensagem: currentMessageText,
               ultimaDaJulia: _ultimaDaJuliaC,
               idHerdado: _idHerdadoC,
+              // a consulta da mensagem de confirmação (quando o atalho não valeu): vale como
+              // regra 4 do qualConsultaCancelar, sem passar por cima do dia/médico dito
+              idDaConfirmacao: _daConfirmacaoC?.inicio ? _idHerdadoC : "",
               hojeISO: _hojeC,
             });
             console.log(
@@ -7394,7 +7426,11 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
               });
             } catch (_e) { /* non-blocking */ }
           }
-          if (_daConfirmacaoC?.linha && _daConfirmacaoC.data && supabaseClient) {
+          // só quando a consulta cancelada É a da confirmação (revisão adversarial 14/12): se o PUT
+          // foi em OUTRA, a linha não é marcada como cancelada e a resposta diz a data do PUT
+          const _iniEscolhidoC = String(_attEscolhido?.start_date || _attEscolhido?.date || "").replace(" ", "T").slice(0, 16);
+          if (_daConfirmacaoC?.linha && _daConfirmacaoC.data && supabaseClient &&
+            (_viaConfirmacaoC || (!!_iniEscolhidoC && _iniEscolhidoC === String(_daConfirmacaoC.inicio || "").replace(" ", "T").slice(0, 16)))) {
             try {
               await supabaseClient.from("confirmacao_insistencia")
                 .update({ status: "cancelada", motivo: "pedido do paciente na conversa — cancelada no Amigo" })
@@ -13139,7 +13175,10 @@ Deno.serve(async (req) => {
             .eq("status", "enviada")
             .gte("enviada_em", new Date(Date.now() - HORAS_VALIDADE_DO_SIM * 3600000).toISOString())
             .gte("data_consulta", getTodayISO_SP());
-          if (Array.isArray(_insC) && _insC.length === 1) {
+          if (Array.isArray(_insC) && _insC.length === 1 &&
+            // "Cancelar a do dia 22" com a linha falando da consulta de amanhã não cancela a de
+            // amanhã: quem decide qual é o caminho normal (revisão adversarial 14/12)
+            !mensagemApontaOutraConsulta(String(messageStr || ""), { dataISO: String(_insC[0].data_consulta), hora: String(_insC[0].hora || "").slice(0, 5), medico: _insC[0].medico_nome }, getTodayISO_SP())) {
             const _envioMsC = Date.parse(String(_insC[0].enviada_em));
             // a lista de horários da própria Julia para remarcar (29/10) não conta: "pode
             // cancelar" depois dela é o paciente recusando a troca, e o cancelamento claro vale
@@ -15402,6 +15441,8 @@ Deno.serve(async (req) => {
       let keywordForcedIntent: { intent: string; attendant_name: string; handoff_reason?: string } | null = null;
       // "Vocês têm atendimento de urgência hoje?" é pergunta sobre o serviço (15/10, Rosana)
       let _prontoAtendimento = false;
+      // "Fisioterapia pélvica" a clínica não faz (14/12/2026, fato do dono): não é a nossa fisioterapia
+      let _fisioPelvica = false;
       if (!isResetRequest) {
         const routingRules: Array<{ keyword: string; target_user: string }> = Array.isArray(clinicRef?.routing_rules)
           ? (clinicRef.routing_rules as any[]).map((r: any) => ({
@@ -15455,6 +15496,8 @@ Deno.serve(async (req) => {
         }
       }
 
+      // calculado aqui, fora do `if` das palavras-chave: as routing rules da clínica rodam antes
+      _fisioPelvica = fisioterapiaQueNaoFazemos(msgLower);
       // === HARDCODED KEYWORD OVERRIDES (independent of routing_rules) ===
       if (!keywordForcedIntent && !_aceiteDeVaga) {
         const msgSearchHardcoded = stripAccents(msgLower);
@@ -15480,7 +15523,7 @@ Deno.serve(async (req) => {
             `[Webhook] ⚡ HARDCODED KEYWORD OVERRIDE: "infiltra*" detected → forcing solicitar_infiltracao`,
           );
           keywordForcedIntent = { intent: "solicitar_infiltracao", attendant_name: "" };
-        } else if (/\bfisio/.test(msgSearchHardcoded)) {
+        } else if (/\bfisio/.test(msgSearchHardcoded) && !_fisioPelvica) {
           // Relatorio 08/07 (caso Italo): "quero fisio" caia no agendar e respondia
           // "nao encontrei especialista". Roteamento proprio da fisioterapia:
           // valores + avaliacao gratuita + transferencia (deterministico, sem LLM).
@@ -15548,9 +15591,28 @@ Deno.serve(async (req) => {
       // A Doctoralia ("dê o 1º passo agora mesmo") virou pedido de encaixe e a MediCo (cita
       // "fisioterapia") virou fisioterapia com "te mandar o valor e o pix": as duas regras
       // rodavam antes do leitor de proposta comercial. Urgência clínica continua na frente.
-      const _comercialCedo = propostaComercial(finalMessage || "") && classificarUrgencia(finalMessage || "") !== "clinica";
+      // 14/12/2026: exceto disparo em massa ("Olá, Dr.(a)!" + "digite SAIR"): em 60 dias as 3
+      // propagandas de remédio com "dor aguda"/"enxaqueca" foram para a fila ou ouviram o
+      // acolhimento de urgência. Paciente não escreve assim; sem as duas marcas a urgência segue na frente.
+      const _comercialCedo = propagandaEmMassa(finalMessage || "") ||
+        (propostaComercial(finalMessage || "") && classificarUrgencia(finalMessage || "") !== "clinica");
       if (_comercialCedo && keywordForcedIntent) {
         console.log(`[PropostaComercial] palavra-chave (${keywordForcedIntent.intent}) ignorada — é proposta comercial`);
+        keywordForcedIntent = null;
+      }
+
+      // === DOR É URGÊNCIA ANTES DA PALAVRA-CHAVE (14/12/2026, etapa 2 da avaliação do mês) ===
+      // "Fiz cirurgia com ele a 4 semanas e estou com muita dor" (08/12 17h38) casava "cirurgia",
+      // virava falar_com_atendente e o bloco de urgência, logo abaixo, nem rodava: a paciente
+      // ouviu "prefere que eu deixe registrado?". Com dor de verdade na mensagem (ver
+      // dorDoPaciente em helpers.ts), a palavra-chave de cirurgia, infiltração, fisioterapia ou
+      // pedido de atendente sai do caminho e a urgência decide: acolhimento na hora e passagem
+      // com motivo "urgencia" (quem recebe continua saindo das regras de assunto, que leem o
+      // texto). Só a palavra "urgência" não basta; propaganda e lista de espera não mudam.
+      if (keywordForcedIntent && urgenciaVenceAPalavraChave(finalMessage || "", keywordForcedIntent.intent)) {
+        console.log(
+          `[Urgencia] dor junto da palavra-chave (${keywordForcedIntent.intent}${keywordForcedIntent.handoff_reason ? "/" + keywordForcedIntent.handoff_reason : ""}) — a urgência decide primeiro`,
+        );
         keywordForcedIntent = null;
       }
 
@@ -15718,12 +15780,12 @@ Deno.serve(async (req) => {
               ? (_cdUrg.closedToday && _cdUrg.reopenISO
                   ? `Recebi seu pedido de encaixe! 🙏 Hoje nossa clínica está fechada${_cdUrg.reason ? ` (${_cdUrg.reason})` : ""} — deixei registrado aqui e nossa equipe verifica a agenda assim que voltarmos, em ${formatDateLabel(_cdUrg.reopenISO)}.`
                   : _urgT.ok
-                    ? `Já passei seu pedido de encaixe para ${_urgT.attendantName || "nossa equipe"}, que verifica a agenda e te responde por aqui. 🙏`
+                    ? `Já passei seu pedido de encaixe para nossa equipe, que verifica a agenda e te responde por aqui. 🙏`
                     : "Deixei seu pedido de encaixe registrado aqui. 🙏 Nossa equipe verifica a agenda e te responde assim que alguém estiver disponível.")
               : _cdUrg.closedToday && _cdUrg.reopenISO
               ? `Pelo que você descreveu, parece urgente. 🙏 Hoje nossa clínica está fechada${_cdUrg.reason ? ` (${_cdUrg.reason})` : ""} — se você está com uma emergência, procure um pronto-socorro ou UPA agora mesmo. Seu caso já ficou registrado aqui e nossa equipe te retorna assim que voltarmos, em ${formatDateLabel(_cdUrg.reopenISO)}.`
               : _urgT.ok
-                ? `Pelo que você descreveu, parece urgente. 🙏 Já passei seu caso para ${_urgT.attendantName || "nossa equipe"}, que te responde por aqui. Se for emergência grave, procure também um pronto-socorro próximo.`
+                ? `Pelo que você descreveu, parece urgente. 🙏 Já passei seu caso para nossa equipe, que te responde por aqui. Se for emergência grave, procure também um pronto-socorro próximo.`
                 : "Pelo que você descreveu, parece urgente. 🙏 Nossa equipe não está disponível neste momento — se você está com dor forte ou em emergência, procure um pronto-socorro ou UPA agora mesmo. Deixei seu caso registrado aqui e te respondem assim que alguém entrar.";
             await sendAvanceaiReply(
               avanceaiBaseUrl,
@@ -17754,6 +17816,7 @@ Deno.serve(async (req) => {
       // atraso com a ficha aberta (13/10): nada de remarcar — texto pronto que passa para a recepção
       if (_atrasoSobAtendente) classification.intent = "unknown";
       if (_prontoAtendimento) classification.intent = "unknown";
+      if (_fisioPelvica) classification.intent = "unknown";
       // REMARCAR LOGO DEPOIS DE CANCELAR (15/10, Cleide: cancelou a do Dr. Arnaldo e, no
       // mesmo minuto, "Posso remarcar?" → "não encontrei consulta futura" e fila). A consulta
       // já foi cancelada: é marcar uma nova, com o mesmo médico.
@@ -17792,7 +17855,7 @@ Deno.serve(async (req) => {
       }
       // proposta comercial não vai para a fila de pacientes (15/10, Groohub)
       let _propostaComercial = false;
-      if (propostaComercial(finalMessage || "")) {
+      if (propostaComercial(finalMessage || "") || propagandaEmMassa(finalMessage || "")) {
         console.log(`[Webhook] proposta comercial — resposta pronta, sem fila`);
         _propostaComercial = true;
         classification.intent = "unknown";
@@ -17832,6 +17895,17 @@ Deno.serve(async (req) => {
         _raioXNoLocal = true;
         classification.intent = "unknown";
       }
+      // ULTRASSOM E TOMOGRAFIA A CLÍNICA NÃO FAZ (14/12/2026, fato dado pelo dono): 8 perguntas em
+      // 60 dias iam para a fila; junto do raio-X só o raio-X era respondido. Vence o bloco acima.
+      let _exameQueNaoFazemos: string | null = null;
+      if (["solicitar_exame", "unknown", "consultar"].includes(String(classification.intent || "")) || _raioXNoLocal) {
+        _exameQueNaoFazemos = textoExameQueNaoFazemos(finalMessage || "");
+        if (_exameQueNaoFazemos) {
+          console.log(`[Webhook] pergunta se fazemos ultrassom/tomografia — resposta pronta (a clínica não faz)`);
+          _raioXNoLocal = false;
+          classification.intent = "unknown";
+        }
+      }
       let _procedimentoLiberado = false;
       if (classification.intent === "agendar" && procedimentoJaLiberado(finalMessage || "")) {
         console.log(`[Webhook] procedimento já liberado pelo convênio — agendamento é com a equipe`);
@@ -17843,6 +17917,18 @@ Deno.serve(async (req) => {
         console.log(`[Webhook] recado do médico sem pedido claro — perguntando antes de listar horários`);
         _recadoDoMedico = true;
         classification.intent = "unknown";
+      }
+      // TELECONSULTA EXISTE, MAS É EXCEÇÃO (14/12/2026, fato dado pelo dono): o modelo inventava "não
+      // oferecemos consultas online" e, a quem já tinha teleconsulta, "não será enviado link". A resposta
+      // pronta promete a equipe e a TransferPromiseGuard cumpre. "Agendar online" não entra (é o site).
+      let _teleconsulta: "pergunta" | "marcada" | null = null;
+      if (["consultar", "unknown", "agendar", "falar_com_atendente", "confirmar"].includes(String(classification.intent || "")) &&
+          !_propostaComercial) {
+        _teleconsulta = assuntoDeTeleconsulta(finalMessage || "");
+        if (_teleconsulta) {
+          console.log(`[Webhook] teleconsulta (${_teleconsulta}) — resposta pronta, a equipe decide`);
+          classification.intent = "unknown";
+        }
       }
       // PROCEDIMENTO É COM A EQUIPE (20/10, Gustavo: "Pode marcar o procedimento?" recebeu o
       // link de consulta). Infiltração já tem fluxo próprio antes daqui.
@@ -18927,12 +19013,15 @@ Deno.serve(async (req) => {
         }
 
         if (_recadoDoMedico) replyText = TEXTO_RECADO_DO_MEDICO;
+        if (_teleconsulta) replyText = _teleconsulta === "marcada" ? TEXTO_TELECONSULTA_MARCADA : TEXTO_TELECONSULTA;
         if (_recusouParticular) replyText = TEXTO_NAO_MARQUEI_SEM_PARTICULAR;
         if (_prontoAtendimento) replyText = TEXTO_SEM_PRONTO_ATENDIMENTO;
+        if (_fisioPelvica) replyText = TEXTO_SEM_FISIOTERAPIA_PELVICA;
         if (_exameFeito) replyText = TEXTO_EXAME_FEITO;
         if (_propostaComercial) replyText = TEXTO_PROPOSTA_COMERCIAL;
         if (_procedimentoLiberado) replyText = TEXTO_PROCEDIMENTO_LIBERADO;
         if (_raioXNoLocal) replyText = TEXTO_RAIO_X_NO_LOCAL;
+        if (_exameQueNaoFazemos) replyText = _exameQueNaoFazemos;
         // 10/11 (Osvaldo 04/11: 15 min de atraso com a ficha aberta foi para a recepção): o
         // "pode vir" do atraso de até 20 min, calculado pela ação, não é trocado
         if (_atrasoSobAtendente && !ehTextoAtrasoPodeVir(actionResult?.response)) replyText = TEXTO_ATRASO_PARA_RECEPCAO;

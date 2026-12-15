@@ -858,6 +858,8 @@ export function decidirResgate(a: {
   donoNome?: string | null;
   /** atendentes de férias ou ausentes hoje: o ticket delas não é caso longo */
   foraDaClinica?: readonly string[] | null;
+  /** leitor de dor (dorDoPaciente, helpers.ts do webhook); sem ele a regra da dor não roda */
+  ehDor?: ((texto: string) => boolean) | null;
 }): DecisaoDeResgate {
   if (!(Number(a.prazoMin) > 0)) return { resgatar: false, motivo: "desligado" };
   if (a.donoEhAdmin) return { resgatar: false, motivo: "dono_admin" };
@@ -938,6 +940,21 @@ export function decidirResgate(a: {
     (m) => m.ai_intent === "manual_reply" && t0 - Date.parse(m.created_at) < 24 * 60 * 60 * 1000 && Date.parse(m.created_at) < t0,
   );
   if (!atendenteFalouEm24h && texto.length <= 200 && CONVENIO_INFORMADO_RE.test(texto) && !_AUTORRESPOSTA_RE.test(texto) && !_NOME_DE_ATENDENTE_RE.test(texto)) {
+    return { resgatar: true, ids: presas.map((p) => p.id), texto, desde: primeira.created_at };
+  }
+  // DOR PARADA NA FICHA ABERTA (14/12/2026, etapa 2 da avaliação do mês). 19/10 11h18: "Meu
+  // exame de ressonância ficou pronto e estou com muita dor no braço. Fico no aguardo" — ficha
+  // aberta por uma atendente que não escreveu nada, 44 h sem resposta de ninguém. O resgate não
+  // pegou porque a mensagem "não é pergunta". Dor é dado que precisa de resposta: passado o
+  // prazo sem ninguém responder, volta para a Julia, que acolhe e passa como urgência. Os
+  // freios de cima continuam valendo (atendente que falou nas últimas 2 h, pergunta dela hoje,
+  // caso longo, dono admin, outro dia) — em 60 dias, as 4 mensagens de dor presas no meio de
+  // conversa com a atendente continuam com ela. Fazer isto na hora, sem esperar o prazo, foi
+  // medido e descartado: de 4 casos, em 2 a atendente respondeu em até 3 min e 1 era "acordei
+  // com muita dor, mas melhorou". O limite de 2 h de conversa com a atendente é de propósito:
+  // quem falou há mais de 2 h e não respondeu à dor em 30 min perde a ficha para os pendentes
+  // (decisão de 14/12/2026).
+  if (a.ehDor && a.ehDor(texto) && !_AUTORRESPOSTA_RE.test(texto) && !_NOME_DE_ATENDENTE_RE.test(texto)) {
     return { resgatar: true, ids: presas.map((p) => p.id), texto, desde: primeira.created_at };
   }
   if (!exigeRespostaDaAtendente(texto, presas.some((p) => !!p.temMidia))) {

@@ -2634,7 +2634,15 @@ export type PedidoDeCancelar = "cancelar" | "remarcar" | "ausencia" | null;
 
 const _CANCELAR_RE = /\b(?:cancel\w*|desmarc\w*|desist\w*)\b/g;
 const _REMARCAR_RE =
-  /\b(?:remarcar|remarque|remarcacao|reagendar|reagende|reagendamento|trocar\s+(?:o\s+|a\s+)?(?:dia|data|horario)|mudar\s+(?:o\s+|a\s+)?(?:dia|data|horario)|passar\s+(?:para|pra)\s+outr[oa]|(?:marca|marcar|agenda|agendar)\s+outr[oa]|outr[oa]\s+(?:dia|data|horario|semana)|adiar)\b/g;
+  /\b(?:remarcar|remarque|remarcacao|reagendar|reagende|reagendamento|trocar\s+(?:o\s+|a\s+)?(?:dia|data|horario)|mudar\s+(?:o\s+|a\s+)?(?:dia|data|horario)|passar\s+(?:para|pra)\s+outr[oa]|(?:marca|marcar|agenda|agendar)\s+outr[oa]|outr[oa]\s+(?:dia|data|horario|semana)|adiar|remarca|reagenda|adia)\b/g;
+// "cancela OU remarca" (rodada 3, H3): o paciente não decidiu, quem escolhe é a pergunta.
+const _CANCELA_OU_REMARCA_RE =
+  /\b(?:cancel\w*|desmarc\w*)\s+ou\s+(?:remarc\w*|reagend\w*|adi(?:a|ar)|troc\w*|mud\w*)\b/;
+// verbos de ir/poder depois da negação: "cancela, não vou conseguir ir" é o motivo, não a recusa.
+const _IR_OU_PODER_APOS_NAO =
+  "(?:vou|irei|posso|consigo|poderei|conseguirei|tenho|vai|da|estarei|quero\\s+ir|vamos|podemos)";
+// "cancela não", "pode cancelar nada" (rodada 3, H1): a negação DEPOIS do verbo (só espaços no meio).
+const _NEGACAO_DEPOIS_RE = new RegExp(`^\\s+(?:nao|nada|nunca)\\b(?!\\s+${_IR_OU_PODER_APOS_NAO}\\b)`);
 const _AUSENCIA_RE =
   /\bnao\s*(?:vou|irei|poderei|conseguirei|consigo|posso|podemos|vamos|vai|ira|podera|conseguira|consegue)\s+(?:mais\s+)?(?:conseguir\s+|poder\s+)?(?:ir|comparecer|chegar|estar|vir|levar)\b|\bnao\s+irei\b|\bimprevisto\b/;
 
@@ -2644,8 +2652,24 @@ function _pedidoNegado(t: string, idx: number): boolean {
   return /\bnao\s+(?:\w+\s+){0,2}$/.test(antes) || /\bsem\s+$/.test(antes);
 }
 
-function _temPedido(re: RegExp, t: string): boolean {
-  for (const m of t.matchAll(re)) if (!_pedidoNegado(t, m.index ?? 0)) return true;
+function _negadoDepois(t: string, fim: number): boolean {
+  return _NEGACAO_DEPOIS_RE.test(t.slice(fim, fim + 30));
+}
+
+function _temPedido(re: RegExp, t: string, comNegacaoDepois = false): boolean {
+  for (const m of t.matchAll(re)) {
+    if (_pedidoNegado(t, m.index ?? 0)) continue;
+    if (comNegacaoDepois && _negadoDepois(t, (m.index ?? 0) + m[0].length)) continue;
+    return true;
+  }
+  return false;
+}
+
+/** A mensagem tem verbo de cancelar NEGADO (antes ou depois): "cancela não", "não precisa cancelar". */
+function _temCancelarNegado(t: string): boolean {
+  for (const m of t.matchAll(_CANCELAR_RE)) {
+    if (_pedidoNegado(t, m.index ?? 0) || _negadoDepois(t, (m.index ?? 0) + m[0].length)) return true;
+  }
   return false;
 }
 
@@ -2654,7 +2678,8 @@ export function lerPedidoDeCancelar(texto: unknown): PedidoDeCancelar {
   const t = stripAccents(String(texto ?? "").toLowerCase());
   if (!t.trim()) return null;
   if (_temPedido(_REMARCAR_RE, t)) return "remarcar";
-  if (_temPedido(_CANCELAR_RE, t)) return "cancelar";
+  if (_CANCELA_OU_REMARCA_RE.test(t) && _temPedido(_CANCELAR_RE, t, true)) return "remarcar";
+  if (_temPedido(_CANCELAR_RE, t, true)) return "cancelar";
   if (_AUSENCIA_RE.test(t)) return "ausencia";
   return null;
 }
@@ -2664,6 +2689,83 @@ export function lerPedidoDeCancelar(texto: unknown): PedidoDeCancelar {
 export const PERGUNTA_CANCELAR_MARCA = "Quer que eu *cancele*";
 const _SIM_AO_CANCELAR_RE =
   /^\s*(?:sim|s|pode|pode sim|isso|isso mesmo|confirmo|quero|ok|pode ser|por favor|correto|certo|exato)\b/;
+
+// Mais formas de "sim" (rodada 3, H5): só valem a mensagem inteira (com "por favor"/"obrigada" no fim).
+// "Confirmado" e "tudo bem" ficam DE FORA de propósito: "confirmado" é como o paciente diz que VAI à
+// consulta (57 mensagens em 60 dias) e "tudo bem" é cumprimento — nenhum dos dois fecha um cancelamento.
+const _SIM_CURTO_CANCELAR_RE =
+  /^\s*(?:(?:kkk+\s*)?(?:s+i+m+|s{2,})|ok+k*|uhum|aham|claro|com certeza|beleza|blz|fechado|ta bom|essa(?:\s+mesma)?|e\s+isso|isso\s+ai|eu\s+quero|👍[\u{1F3FB}-\u{1F3FF}]?|✅\uFE0F?)(?:\s+(?:por\s+favor|pf|obrigad[oa]|valeu))?[\s.!,]*$/u;
+// Ressalva depois do começo do "sim" (rodada 3, H2): negação que não é "não vou/posso/consigo…",
+// pedido de tempo, "deixa", "manter", "pensar", "depois".
+const _RESSALVA_NO_SIM_RE = new RegExp(
+  `\\bnao\\b(?!\\s+${_IR_OU_PODER_APOS_NAO}\\b)|\\bdeix(?:a|ar|e)\\b|\\b(?:esper\\w*|aguard\\w*)\\b|\\bmant(?:er|em|enho|enha)\\b|\\bpens\\w*\\b|\\bquiet[oa]\\b|\\b(?:pra|para)\\s+la\\b|\\besquec\\w*\\b|\\bfazer\\s+depois\\b|\\bpode\\s+ser\\s+depois\\b|\\bfica\\s+(?:pra|para)\\s+depois\\b|\\bvejo\\s+depois\\b|\\bte\\s+(?:aviso|falo)\\b`,
+);
+function _eSimAoCancelar(t: string): boolean {
+  if (/^n(?:ao|a)\b/.test(t)) return false;
+  if (_RESSALVA_NO_SIM_RE.test(t)) return false;
+  // "pode confirmar", "confirma", "confirmo a consulta" (rodada 5): como "confirmado", é como o
+  // paciente diz que VAI. Só fecha o "confirmo" sozinho (resposta direta à pergunta) ou a frase que
+  // diz o que confirma ("confirmo o cancelamento").
+  if (/\bconfirm/.test(t) && !/\b(?:cancel|desmarc)/.test(t) && !/^\s*(?:sim[\s,]*)?confirmo[\s.!]*$/.test(t)) return false;
+  return _SIM_AO_CANCELAR_RE.test(t) || _SIM_CURTO_CANCELAR_RE.test(t) || _SIM_EXTRA_CANCELAR_RE.test(t);
+}
+
+// Mais formas de "sim" (rodada 4, I6): só a mensagem inteira.
+const _SIM_EXTRA_CANCELAR_RE =
+  /^\s*(?:afirmativo|positivo|yes|aham\s+pode|claro\s+(?:q|que)\s+sim|com\s+certeza\s+pode|faz\s+isso|pode\s+fazer)[\s.!,]*$/;
+
+// O PORTÃO DA FORMA DO PEDIDO (rodada 4, 15/12/2026): o classificador rotula "cancelar" e erra; o
+// portão só dá "sim, cancela agora" quando a mensagem tem um verbo EM FORMA DE PEDIDO (imperativo,
+// infinitivo, gerúndio, substantivo) que não está negado, nem é hipótese/intenção passada/tentativa,
+// nem cancela outra coisa que não a consulta. Passado, particípio, condicional e "eu cancelo" não pedem.
+const _VERBO_DE_PEDIDO_RE =
+  /\b(?:cancela|cancelar|cancele|cancelem|cancelando|cancelamento|desmarca|desmarcar|desmarque|desmarquem|desmarcando|desmarcacao|desisto|desistir|desistindo)\b/g;
+const _NEGADORES_GERAIS_RE = /\bjamais\b|\bde\s+jeito\s+nenhum\b|\bnem\s+pensar\b|\bde\s+forma\s+alguma\b|\bde\s+maneira\s+nenhuma\b/;
+const _ANTES_DO_VERBO_RE =
+  /\b(?:ia|iria|tava|estava|pensando|pensei|penso|tentei|tentando|quase|saber\s+se|e\s+se|ver\s+se|antes\s+de|em\s+vez\s+de|ao\s+inves\s+de|nao\s+sei\s+se|sera\s+que|talvez)\s+(?:\w+\s+){0,3}$/;
+const _CONDICAO_DEPOIS_RE =
+  /^[^.!?]{0,40}?\bse\s+(?:eu\s+)?(?:nao\s+)?(?:chegar|conseguir|puder|der|for|precisar|melhorar|piorar|confirmar)\b/;
+const _MAS_VOU_DEPOIS_RE =
+  /^[^.!?]{0,40}?\bmas\s+(?:eu\s+)?(?:vou|irei|consigo|consegui|quero\s+ir|quero\s+manter|prefiro\s+ir|prefiro\s+manter)\b(?!\s+(?:precisar|ter\s+que|cancelar|viajar))/;
+const _OUTRA_COISA_RE =
+  /^\s+(?:(?:o|a|os|as|meu|minha|esse|essa)\s+)?(?:convenio|plano|boleto|pix|pagamento|cartao|voo|viagem|alarme|pedido|compra|assinatura|uber|taxi|hotel|reuniao|compromisso)\b/;
+const _MARCA_DE_PEDIDO_RE =
+  /\b(?:pode|podem|podemos|poderia|poderiam|consegue|conseguem|tem\s+como|da\s+pra|da\s+para|favor|pfv|pfvr|pf|quero|queria|gostaria|(?:voce|voces|vc|vcs)\s+(?:\w+\s+){0,2}(?:cancela|desmarca))\b/;
+// "preciso cancelar?" pergunta SE precisa (rodada 5) — a necessidade só vale como pedido quando a
+// pergunta vem depois da vírgula ("preciso cancelar, tudo bem?")
+const _MARCA_DE_NECESSIDADE_RE = /\b(?:preciso|precisava|necessito|tenho\s+q(?:ue)?|terei\s+q(?:ue)?|vou\s+(?:ter\s+q(?:ue)?|precisar))\b/;
+
+function _verboDePedidoValido(t: string): boolean {
+  if (_NEGADORES_GERAIS_RE.test(t)) return false;
+  for (const m of t.matchAll(_VERBO_DE_PEDIDO_RE)) {
+    const idx = m.index ?? 0;
+    const fim = idx + m[0].length;
+    // pergunta com "?" sem marca de pedido ("cancelar tem custo?") é dúvida — mas só a FRASE do
+    // verbo conta: "Td bem? Vou ter que desmarcar a sessão de hoje" é pedido (o replay de 60 dias
+    // mostrou 4 pedidos reais, 2 deles "cancelamento claro", barrados pelo "?" do cumprimento)
+    const ini = Math.max(t.lastIndexOf("?", idx - 1), t.lastIndexOf(".", idx - 1), t.lastIndexOf("!", idx - 1), t.lastIndexOf("\n", idx - 1)) + 1;
+    const resto = t.slice(fim);
+    const corte = resto.search(/[.!?\n]/);
+    const frase = t.slice(ini, corte < 0 ? t.length : fim + corte + 1);
+    if (frase.trimEnd().endsWith("?") && !_MARCA_DE_PEDIDO_RE.test(frase)) {
+      const fimDaOracao = resto.search(/[,;.!?\n]/);
+      if (!(fimDaOracao >= 0 && resto[fimDaOracao] !== "?" && _MARCA_DE_NECESSIDADE_RE.test(frase))) continue;
+    }
+    // só a oração do verbo (depois da última pontuação) conta para o que vem antes
+    const antes = t.slice(Math.max(0, idx - 40), idx).split(/[,.;!?\n]/).pop() ?? "";
+    if (_pedidoNegado(t, idx) || _negadoDepois(t, fim)) continue;
+    if (/\b(?:n|nunca)\s+(?:\w+\s+){0,2}$/.test(antes)) continue;
+    if (_ANTES_DO_VERBO_RE.test(antes)) continue;
+    const depois = t.slice(fim, fim + 70);
+    if (_CONDICAO_DEPOIS_RE.test(depois) || _MAS_VOU_DEPOIS_RE.test(depois)) continue;
+    if (_OUTRA_COISA_RE.test(depois)) continue;
+    return true;
+  }
+  return false;
+}
+
+const _CANCELAR_HIPOTESE_RE =
+  /\bse\s+eu\s+(?:cancelar|desmarcar)\b|\btalvez\b|\bsera\s+que\b|\bcaso\s+eu\b|\bdesist\w*\s+de\s+(?:cancelar|desmarcar)\b|\b(?:foi|esta|ta|estava|consta|ficou)\s+(?:como\s+)?(?:cancelad|desmarcad)|\bmulta\b|\btaxa\b|(?<!\b(?:tem|tenho|ter|temos)\s)\bcomo\s+(?:eu\s+)?(?:cancel\w*|desmarc\w*|faco)|\b(?:por\s*que|porque|pq)\s+(?:\w+\s+)?(?:cancel\w*|desmarc\w*)|\bpolitica\b|\bquanto\s+tempo\b|\bate\s+quando\b|\b(?:cancelaram|desmarcaram)\b|\bposso\s+(?:\w+\s+)?(?:cancelar|desmarcar)\b|\bda\s+(?:pra|para)\s+(?:cancelar|desmarcar)\s+(?:pelo|no|por|na|pela)\b/;
 
 /**
  * O cancelar pode fazer o PUT agora, sem perguntar?
@@ -2690,14 +2792,20 @@ export function podeCancelarSemPerguntar(a: {
   // marcação recente na conversa, passa pela pergunta que diz qual consulta; com motivo escrito
   // ("me enganei de unidade, quero cancelar") segue direto.
   if (a.marcouHaPouco && !_ultimaEhAPergunta && agora === "cancelar" && _pedidoSolto(a.atual)) return false;
-  if (agora === "cancelar") return true;
+  // HIPÓTESE, PERGUNTA SOBRE A SITUAÇÃO E DESISTÊNCIA NÃO SÃO PEDIDO (revisão adversarial 14/12):
+  // "foi cancelada?", "tem multa se eu cancelar", "talvez eu precise cancelar", "desisti de cancelar".
+  if (agora === "cancelar" && _CANCELAR_HIPOTESE_RE.test(stripAccents(semMetadados(a.atual).toLowerCase()))) return false;
+  // I1–I5 (rodada 4): o verbo tem de estar em forma de pedido, sem negação, hipótese, tentativa nem outro objeto
+  if (agora === "cancelar") return _verboDePedidoValido(stripAccents(semMetadados(a.atual).toLowerCase()));
   if (agora === "remarcar") return false;
   if (_ultimaEhAPergunta) {
     const t = stripAccents(String(a.atual ?? "").toLowerCase()).trim();
     // pergunta e pedido de tempo ("Ok, vou ver e te falo") não são o "sim" (15/11)
     if (t.includes("?") || pedeParaEsperar(t)) return false;
-    return !/^n(?:ao|a)\b/.test(t) && _SIM_AO_CANCELAR_RE.test(t);
+    return _eSimAoCancelar(t);
   }
+  // a mensagem ATUAL nega o cancelamento ("cancela não"): nenhum pedido antigo a reabre (rodada 3, H1)
+  if (_temCancelarNegado(stripAccents(semMetadados(a.atual).toLowerCase()))) return false;
   // sem o comentário de metadados: "intent=cancelar" não é o paciente pedindo (10/11)
   const anteriores = (a.anterioresDoPaciente || []).map((x) => semMetadados(x)).slice(-6).reverse();
   for (const t of anteriores) {
@@ -2804,7 +2912,16 @@ export function datasCitadas(texto: unknown, hojeISO: string): string[] {
   const hojeDia = diaDaSemanaISO(hojeISO);
   for (const m of t.matchAll(new RegExp(`\\b${DIA_RE}`, "gu"))) {
     const dia = DIAS_NOMES.indexOf(m[1]);
-    if (dia >= 0) out.add(somaDias(hojeISO, (dia - hojeDia + 7) % 7));
+    if (dia < 0) continue;
+    let n = (dia - hojeDia + 7) % 7;
+    // "quinta que vem" dito numa quinta é a da semana que vem, não hoje (revisão adversarial 14/12)
+    if (n === 0) {
+      const ini = m.index ?? 0;
+      const antes = t.slice(Math.max(0, ini - 12), ini);
+      const depois = t.slice(ini + m[0].length, ini + m[0].length + 24);
+      if (/\b(?:proxima|proximo|prox)\s+$/.test(antes) || /^\s*(?:que vem|da semana que vem|da outra semana)\b/.test(depois)) n = 7;
+    }
+    out.add(somaDias(hojeISO, n));
   }
   return [...out].sort();
 }
@@ -2847,11 +2964,24 @@ export function textoListaParaCancelar(consultas: ConsultaMarcada[], _hojeISO: s
   return `Encontrei mais de uma consulta no seu nome. ${LISTA_CANCELAR_MARCA}\n\n${linhas.join("\n")}\n\nResponda com o número. 🙏`;
 }
 
+// "na segunda" é o dia da semana, nunca a 2ª linha: sem "na "/"no " nos ordinais (revisão 14/12)
 const _ORDINAIS_DA_LISTA: Array<[RegExp, number]> = [
-  [/^(?:a |o |na |no )?primeir[ao](?: opcao| consulta)?$/, 1],
-  [/^(?:a |o |na |no )?segund[ao](?: opcao| consulta)?$/, 2],
-  [/^(?:a |o |na |no )?terceir[ao](?: opcao| consulta)?$/, 3],
+  [/^(?:a |o )?primeir[ao](?: opcao| consulta)?$/, 1],
+  [/^(?:a |o )?segund[ao](?: opcao| consulta)?$/, 2],
+  [/^(?:a |o )?terceir[ao](?: opcao| consulta)?$/, 3],
 ];
+
+// Resposta à lista (rodada 2, 15/12): dois indicadores de linha, ou "fica/vou", nunca escolhem;
+// só palavras leves + UM indicador escolhem a linha.
+const _FICA_OU_VAI_LISTA_RE = /\b(?:fica|fico|manter|mantem|mantenho|mantenha|eu vou|vou sim|vou na|vou no|comparec\w*|deixa a|deixar a)\b/;
+const _LEVES_LISTA = new Set(["cancela", "cancelar", "cancele", "desmarca", "desmarcar", "quero", "queria", "pode", "ser", "a", "o", "e", "eh", "essa", "esse", "numero", "n", "opcao", "da", "de", "lista", "consulta", "por", "favor", "pfv", "pf", "sim", "mesmo", "obrigada", "obrigado", "obg"]);
+const _PALAVRA_DE_LINHA: Record<string, number> = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, primeira: 1, primeiro: 1, segunda: 2, segundo: 2, terceira: 3, terceiro: 3 };
+function _indicadoresDeLinha(t: string): number[] {
+  const out: number[] = [];
+  for (const m of t.matchAll(/(?<![\d:/.,])[1-9](?![\d:/]|h)/g)) out.push(Number(m[0]));
+  for (const w of t.split(/[^a-z0-9]+/)) if (w in _PALAVRA_DE_LINHA) out.push(_PALAVRA_DE_LINHA[w]);
+  return out;
+}
 
 /**
  * A resposta à lista numerada do cancelar. Lê o NÚMERO ("1", "a 2", "1 . 02/12 as 11h20",
@@ -2875,16 +3005,40 @@ export function escolhaNaListaDeCancelar(
   }
   const t = stripAccents(semMetadados(resposta).toLowerCase()).replace(/\s+/g, " ").trim();
   let n: number | null = null;
+  if (_FICA_OU_VAI_LISTA_RE.test(t) || new Set(_indicadoresDeLinha(t)).size > 1) return null;
+  // "2 não", "a 1 nunca" (rodada 4, 15/12): a negação vem DEPOIS do número e fecha a frase — "não
+  // é a 2". "2, não vou poder ir" é motivo e continua escolhendo a 2.
+  if (/(?:\b[1-9]\b|\b(?:um|uma|dois|duas|tres|primeir[ao]|segund[ao]|terceir[ao])\b)\s*,?\s*(?:nao|n|nunca|jamais)\s*(?:[.!,;]|$|\s+(?:essa|esse|e|eh)\b)/.test(t)) return null;
+  // "a de segunda", "na segunda", "segunda-feira": dia da semana, não a linha 2 — quem lê é a regra do dia dito
+  if (/\b(?:d[aeo]|n[ao]|pra|para)\s+segunda\b(?!\s+(?:consulta|opcao|linha|da\s+lista))|\bsegunda[\s-]feira\b/.test(t)) return null;
+  // número seguido de marca de hora ("2 da tarde", "2 horas", "2:00", "2 e meia") é hora, não linha
+  if (/^(?:a |o |opcao |numero |n )?[1-9](?::\d{2}|\s+(?:da\s+(?:tarde|manha|noite)|horas?\b|hs?\b|hrs?\b|e\s+meia\b))/.test(t)) return null;
   const num = /^(?:a |o |opcao |numero |n )?([1-9])(?:\s*[.)\-:,ªº°]|\s|$)/.exec(t);
   if (num) n = Number(num[1]);
   else for (const [re, k] of _ORDINAIS_DA_LISTA) if (re.test(t.replace(/[.!]+$/, ""))) n = k;
+  let viaLeves = "";
+  if (n === null) {
+    // só palavras leves + UM indicador de linha ("cancela a 2", "dois", "a primeira da lista", "2️⃣")
+    const sobra = t.split(/[^a-z0-9]+/).filter((w) => w && !_LEVES_LISTA.has(w));
+    if (sobra.length === 1 && (/^[1-9]$/.test(sobra[0]) || sobra[0] in _PALAVRA_DE_LINHA)) {
+      n = /^[1-9]$/.test(sobra[0]) ? Number(sobra[0]) : _PALAVRA_DE_LINHA[sobra[0]];
+      viaLeves = sobra[0];
+    }
+  }
   if (n === null) return null;
   const linha = linhas.get(n);
   if (!linha) return null;
+  // "segunda" sozinho com uma segunda-feira em OUTRA linha da lista: pode ser o dia — ambíguo
+  if (!num && (/^(?:a |o )?segund[ao]$/.test(t.replace(/[.!]+$/, "")) || /^segund[ao]$/.test(viaLeves))) {
+    for (const [k, l] of linhas) if (k !== 2 && l && new RegExp(`^${k}\\. ${l.ddmm.replace("/", "\\/")} \\(segunda`, "m").test(lista)) return null;
+  }
   const consulta = futuras.find((c) => _ddmmDaConsulta(c) === linha.ddmm && c.inicio.slice(11, 16) === linha.hora) || null;
   if (!consulta) return null;
   // "1 - 09/12" com a linha 1 em 02/12: o número e o dia não batem — não escolhe sozinho
   const resto = num ? t.slice(num[0].length) : "";
+  // hora escrita que não é a da linha escolhida ("1 às 11:00" com a linha 1 às 10:00): não escolhe
+  const horaDita = horaDoTexto(resto);
+  if (horaDita && horaDita !== linha.hora) return null;
   const dias = datasCitadas(resto, hojeISO);
   if (dias.length && !dias.includes(consulta.inicio.slice(0, 10))) return null;
   return consulta;
@@ -2917,6 +3071,293 @@ export type DecisaoDoCancelar =
   | { acao: "nenhuma" };
 
 const _FICA_RE = /\b(manter|mantem|mantenho|mantenha|mantenham|ficar com|fico com|vou ficar)\b/;
+
+// "a outra", "não é essa", "menos a…": a frase aponta para OUTRA consulta
+const _APONTA_OUTRA_RES: RegExp[] = [
+  // "a outra", "essa outra", "outra consulta" — mas não "outra data/dia/hora/vez/semana/unidade"
+  /\b(?:a|na|da|essa|esta)\s+outra\b(?!\s+(?:data|dia|hora|horario|semana|vez|unidade|clinica))/,
+  /\boutra\s+consulta\b/,
+  // "não essa semana" é quando, não qual
+  /\bnao\s+e\s+essa\b|\bessa\s+nao\b|\bnao\s+essa\b(?!\s+(?:semana|data|hora|vez|segunda|terca|quarta|quinta|sexta))|\bnao[\s,]+a\s+d[eoa]s?\b/,
+  /\bmenos\s+a\b|\bexceto\b|\btirando\s+a\b/,
+];
+// "só vou na…", "eu vou", "vou comparecer": a frase diz a qual consulta o paciente VAI
+const _VAI_OU_FICA_RES: RegExp[] = [
+  /\bso\s+vou\s+(?!precisar|ter\s+que|cancelar|desmarcar|remarcar|reagendar)/,
+  /\beu\s+vou\s*(?:[.,!;]|$|sim\b|na\b|no\b|nessa\b|nesse\b)/,
+  /\bvou\s+n[ao]\s+d[oae]s?\b/,
+  /\bvou\s+(?:sim|comparecer)\b/,
+];
+const _SEPARA_RES: RegExp[] = [..._APONTA_OUTRA_RES, ..._VAI_OU_FICA_RES];
+
+/** A frase aponta para OUTRA consulta ("a outra", "não é essa", "menos a de amanhã") — vale mesmo com uma só de pé. */
+function _apontaOutra(texto: unknown): boolean {
+  const t = stripAccents(semMetadados(texto).toLowerCase()).replace(/\s+/g, " ");
+  return _APONTA_OUTRA_RES.some((re) => re.test(t));
+}
+
+/** A frase separa a consulta que fica da que sai, ou aponta "a outra": não dá para saber QUAL pelo dia/médico citado. */
+export function mensagemSeparaConsultas(texto: unknown): boolean {
+  const t = stripAccents(semMetadados(texto).toLowerCase()).replace(/\s+/g, " ");
+  if (!t.trim()) return false;
+  if (_FICA_RE.test(t)) return true;
+  for (const re of _SEPARA_RES) {
+    const g = new RegExp(re.source, "g");
+    for (const m of t.matchAll(g)) {
+      // "não vou na do dia 11", "nunca vou": negado não separa nada
+      const antes = t.slice(Math.max(0, (m.index ?? 0) - 8), m.index ?? 0);
+      if (/\b(?:nao|nunca)\s+$/.test(antes) && /\bvou\b/.test(m[0])) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** O domingo que fecha a semana (segunda a domingo) do dia dado. */
+function _domingoDaSemana(iso: string): string {
+  const dow = new Date(`${iso}T12:00:00Z`).getUTCDay();
+  return dow === 0 ? iso : somaDias(iso, 7 - dow);
+}
+
+/**
+ * A HORA, o PERÍODO ou a SEMANA/MÊS que o paciente escreveu não são os desta consulta (rodada 2
+ * da revisão adversarial, 15/12): "cancela a das 14h20", "a da tarde", "a da semana que vem"
+ * em resposta ao lembrete da consulta de amanhã às 10h não cancelam a das 10h. Período e semana
+ * só contam na forma que APONTA ("a da tarde", "a consulta da semana que vem"); "só vou poder na
+ * semana que vem, cancela" é explicação.
+ */
+function _horaOuPeriodoDeOutra(
+  texto: unknown,
+  c: { dataISO: string; hora?: string | null },
+  hojeISO: string,
+  /** horas ("HH:MM") das OUTRAS consultas de pé, quando quem chama tem a lista */
+  horasDasOutras: string[] = [],
+): boolean {
+  // "trabalho até as 18h" é motivo, não a hora da consulta (rodada 4, 15/12)
+  const bruto = semMetadados(texto).replace(/\bat[eé]\s+(?:[aà]s?\s+)?\d{1,2}(?:\s*[:h]\s*\d{0,2})?\s*(?:hs|hrs?|horas?)?/gi, " ");
+  // "semana q vem", "prox semana": a abreviação não era lida e a consulta do lembrete era cancelada
+  const t = stripAccents(bruto.toLowerCase()).replace(/\s+/g, " ").replace(/\bq\b/g, "que").replace(/\bprox\b\.?/g, "proxima");
+  const hora = String(c.hora ?? "").slice(0, 5);
+  const temHora = /^\d{2}:\d{2}$/.test(hora);
+  const dita = horaDoTexto(bruto);
+  if (dita && temHora && dita !== hora) {
+    // "às 15h" para a consulta das 15h20: hora cheia, sem minutos escritos, na mesma hora — é ela
+    // (o paciente arredonda). Não vale se outra consulta de pé for exatamente nessa hora cheia.
+    const semMinutos = dita.endsWith(":00") && !/\d{1,2}\s*(?::|h|hs|hrs?|horas?)\s*00\b/.test(t);
+    if (!(semMinutos && dita.slice(0, 2) === hora.slice(0, 2) && !horasDasOutras.includes(dita))) return true;
+  }
+  let periodo = /(?:\ba|\bas|\bconsulta|\bsessao|\bhorario)\s+d[aeo]\s+(tarde|manha|semana que vem|proxima semana|outra semana|semana seguinte|mes que vem|proximo mes)\b/.exec(t)?.[1] ?? "";
+  if (!periodo) {
+    // "cancela a semana q vem", "cancela a q é semana q vem", "cancelar pois semana que vem estarei
+    // viajando": o período está na oração do pedido e ali ninguém fala em remarcar — é de quando é a
+    // consulta que ele quer cancelar. "cancela a de amanhã, semana que vem eu remarco" não entra.
+    for (const o of t.split(/[,.;!?\n]+/)) {
+      if (!/\b(?:cancel|desmarc)/.test(o) || /\b(?:remarc|reagend|marc|agend)/.test(o)) continue;
+      const m = /\b(semana que vem|proxima semana|outra semana|semana seguinte|mes que vem|proximo mes)\b/.exec(o);
+      if (m) { periodo = m[1]; break; }
+    }
+  }
+  if (!periodo) return false;
+  const dia = String(c.dataISO ?? "").slice(0, 10);
+  if (periodo === "tarde") return temHora && hora < "12:00";
+  if (periodo === "manha") return temHora && hora >= "12:00";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return false;
+  if (periodo.includes("semana")) return dia <= _domingoDaSemana(hojeISO);
+  return dia.slice(0, 7) === hojeISO.slice(0, 7);
+}
+
+// A MENSAGEM DESIGNA UMA CONSULTA POR ALGO QUE NÃO SE CONFERE COM ESTA (rodada 3 da revisão
+// adversarial, 15/12). As rodadas 1 e 2 foram fechando, uma a uma, as formas de dizer "é a outra";
+// a rodada 3 achou mais: data em forma que o leitor de datas não lê ("a de 22", "22.12", "22/dez",
+// "vinte e dois"), posição ("a última", "a 2ª consulta", "a de depois", "a mais longe"), "a
+// diferente", "a que não é a das 10h", nome sem "dr" ("a do lucas"), dia que já passou ("a de
+// 12/12"). Em vez de mais uma lista do que aponta OUTRA, a pergunta virou: tudo o que a frase usa
+// para designar uma consulta CONFERE com esta? Número que não é o dia, o mês, a hora nem o minuto
+// dela; palavra de posição; "a do/da/de X" em que X não é dia, período nem o médico dela — nada
+// disso cancela na hora. Quem chama mostra a lista ou pergunta.
+const _POSICAO_RE =
+  /\b(?:primeir[ao](?!\s+vez)|terceir[ao]|ultim[ao]|penultim[ao]|seguinte|posterior|anterior|diferente)\b|\bsegund[ao]\s+(?:consulta|opcao|sessao|da\s+lista)\b|\b(?:a|o)\s+proxim[ao]\b(?!\s+(?:semana|segunda|terca|quarta|quinta|sexta|sabado|domingo|mes|ano|vez))|\bproxim[ao]\s+(?:consulta|sessao)\b/;
+// número por extenso só quando DESIGNA ("as duas", "a do vinte e dois", "dia vinte"): "trabalhando
+// em dois períodos" e "três crianças doentes" são motivo, não consulta (medido nos 60 dias)
+const _NUMERO_POR_EXTENSO_RE =
+  /\b(?:as\s+duas|os\s+dois|ambas|todas|(?:a|o|dia|d[aeo])\s+(?:dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|trinta))\b/;
+// Número com unidade é MOTIVO, não consulta ("febre há 3 dias", "filho de 3 anos", "40 minutos no
+// trânsito", "trabalho até as 18h") — a rodada 3 tinha apertado demais e isso virava lista.
+const _UNIDADE_DO_MOTIVO =
+  "dias?|semanas?|mes(?:es)?|anos?|min(?:utos?)?|filh[oa]s?|criancas?|compromissos?|reuni(?:ao|oes)|vezes|graus?|kg|reais|pessoas?|exames?|turnos?|periodos?|empregos?|plant(?:ao|oes)|provas?|cirurgias?";
+const _NUMERO_DO_MOTIVO_RE = new RegExp(`\\bate\\s+(?:as?\\s+)?\\d{1,2}(?:\\s*[:h]\\s*\\d{0,2})?\\s*(?:hs|hrs?|horas?)?|\\d+\\s*(?:${_UNIDADE_DO_MOTIVO})\\b`, "g");
+// "cancela a X": o que pode vir depois do artigo sem designar OUTRA consulta. Fora disso ("a nova",
+// "a antiga", "a errada", "a repetida", "a depois do natal") a frase escolhe por algo que não dá
+// para conferir — lista ou pergunta (rodada 4, 15/12).
+const _DEPOIS_DO_ARTIGO_CONHECIDO = new Set([
+  "sessao", "sessoes", "avaliacao", "fisioterapia", "fisio", "infiltracao", "aplicacao", "marcacao", "agenda", "agendamento", "reserva",
+  "visita", "ida", "vinda", "presenca", "data", "hora", "minha", "minhas", "nossa", "de", "da", "do", "das", "dos", "que", "mais", "com",
+  "mesma", "gente", "partir", "principio", "tempo", "senhora", "sra", "dra", "doutora", "tarde", "noite", "manha", "proxima",
+  "segunda", "terca", "quarta", "quinta", "sexta", "outra", "ultima", "primeira", "esta", "essa", "aquela", "este", "esse", "tal", "referida",
+]);
+const _DESIGNADOR_CONHECIDO = new Set([
+  "dia", "hoje", "hj", "amanha", "manha", "tarde", "noite", "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo",
+  "semana", "mes", "consulta", "sessao", "lembrete", "mensagem", "confirmacao", "minha", "meu", "nossa", "nosso", "proxima", "proximo",
+]);
+
+function _designaOutraConsulta(
+  texto: unknown,
+  c: { dataISO: string; hora?: string | null; medico?: string | null },
+  hojeISO: string,
+  o: {
+    /** duas ou mais consultas de pé: qualquer número solto ou por extenso conta ("estou com 2 filhos doentes" só custa a lista) */
+    numerosSoltos: boolean;
+    /** quem chama NÃO tem a lista de consultas (atalho do lembrete): "com o lucas" também tira do atalho */
+    semLista?: boolean;
+  },
+): boolean {
+  const t = stripAccents(semMetadados(texto).toLowerCase()).replace(/\s+/g, " ").replace(/\bq\b/g, "que").replace(_NUMERO_DO_MOTIVO_RE, " ");
+  if (!t.trim()) return false;
+  const dia = String(c.dataISO ?? "").slice(0, 10);
+  const hora = String(c.hora ?? "").slice(0, 5);
+  // dia escrito que não é o desta consulta — inclusive o que já passou ("cancela a de 12/12"); data
+  // antiga (nascimento) não conta
+  const limite = somaDias(hojeISO, -60);
+  if (datasCitadas(texto, hojeISO).some((d) => d >= limite && d !== dia)) return true;
+  if (_POSICAO_RE.test(t)) return true;
+  if (o.numerosSoltos && _NUMERO_POR_EXTENSO_RE.test(t)) return true;
+  // números: valem o dia, o mês, o ano, a hora e o minuto DESTA consulta. CPF, telefone e data
+  // completa (quem julga a data é a leitura de datas, acima) ficam de fora.
+  const ok = new Set<number>();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dia)) for (const n of [dia.slice(8, 10), dia.slice(5, 7), dia.slice(2, 4), dia.slice(0, 4)]) ok.add(Number(n));
+  if (/^\d{2}:\d{2}$/.test(hora)) for (const n of [hora.slice(0, 2), hora.slice(3, 5)]) ok.add(Number(n));
+  const semId = t
+    .replace(/\d{1,2}\s*\/\s*\d{1,2}\s*\/\s*\d{2,4}/g, " ")
+    // CPF e telefone, com ou sem ponto, traço e espaço ("111 222 333-44"): 8 dígitos ou mais no grupo
+    .replace(/\d[\d .\-]*\d/g, (g) => (g.replace(/\D/g, "").length >= 8 ? " " : g))
+    .replace(/\d{5,}/g, " ");
+  const reNumero = o.numerosSoltos ? /(?<!\d)(\d{1,4})(?!\d)/g : /\b(?:a|as|o)\s+(?:d[aeo]s?\s+)?(\d{1,2})(?!\d)/g;
+  for (const m of semId.matchAll(reNumero)) if (!ok.has(Number(m[1]))) return true;
+  // "a do lucas", "a de depois", "a que não é…", "a mais longe"
+  const nomes = new Set(_tokensDeMedico(String(c.medico ?? "")));
+  const doMedico = (x: string) => nomes.has(x.replace(/z/g, "s"));
+  // "a consulta mais distante", "a consulta de depois" (rodada 5): com "consulta" no meio o
+  // designador sumia. "a consulta que tenho amanhã" e "a consulta de amanhã" não entram aqui.
+  const tG = t.replace(/(?:\b(?:a|as|minha|essa|esta|aquela)\s+)?\b(?:consultas?|sessao|sessoes)\s+(?=(?:mais|de\s+depois)\b)/g, "a ");
+  for (const m of tG.matchAll(/\b(a|as|aquela|essa|esta|o|esse)\s+(d[aeo]s?|que|mais|com)\s+(?:o\s+|a\s+)?(?:dra?\.?\s+|doutora?\s+)?([a-z0-9]+)/g)) {
+    const [, artigo, prep, x] = m;
+    const ehDe = /^d[aeo]s?$/.test(prep);
+    if (!ehDe && !["a", "as", "aquela"].includes(artigo)) continue;
+    if (!ehDe) {
+      if (prep === "com" && doMedico(x)) continue;
+      if (prep === "mais" && x === "de") continue; // "a mais de 2 semanas com dor": tempo, não consulta
+      return true; // "a que…", "a mais…", "a com o…"
+    }
+    if (/^\d/.test(x)) continue; // número: conferido acima
+    if (x === "depois") {
+      if (!/\bdepois de amanha\b/.test(t)) return true;
+      continue;
+    }
+    if (_DESIGNADOR_CONHECIDO.has(x) || doMedico(x)) continue;
+    return true;
+  }
+  // "cancela a nova", "sim, a antiga": depois do verbo de cancelar (ou do "sim" que responde à
+  // pergunta), artigo + palavra que não é a consulta nem algo que se confere com ela
+  for (const m of t.matchAll(/(?:\b(?:cancel\w*|desmarc\w*)\b\s+|^\s*(?:sim|isso|ss|s|eh|e)\b[\s,!.]*)(?:a|as)\s+([a-z]+)/g)) {
+    const x = m[1];
+    if (_DEPOIS_DO_ARTIGO_CONHECIDO.has(x) || /^c[o]?n?[sc]u?l?t/.test(x) || doMedico(x)) continue; // "consulta" e os erros de digitação dela
+    if (x === "depois" && /\bdepois de amanha\b/.test(t)) continue;
+    return true;
+  }
+  if (o.semLista) {
+    // sem a lista não dá para saber se "lucas" é médico de outra consulta: qualquer "com X" que não
+    // seja o médico desta tira a mensagem do atalho (custa só a leitura da lista, que então decide)
+    for (const m of t.matchAll(/\bcom\s+(?:o\s+|a\s+)?(?:dra?\.?\s+|doutora?\s+)?([a-z]{4,})/g)) if (!doMedico(m[1])) return true;
+    // "a consulta do lucas" (rodada 5): depois de "consulta do/da/de", nome que não é o médico desta
+    for (const m of t.matchAll(/\b(?:consultas?|sessao|sessoes)\s+d[aeo]s?\s+(?:dra?\.?\s+|doutora?\s+)?([a-z]{3,})/g)) {
+      if (!doMedico(m[1]) && !_DESIGNADOR_CONHECIDO.has(m[1]) && !/^(?:fisio|fisioterapia|retorno|rotina|avaliacao|ortopedia|acupuntura)$/.test(m[1])) return true;
+    }
+  }
+  return false;
+}
+
+/** A mensagem aponta para OUTRA consulta que não esta (outro dia, outra hora, outro médico, "a outra"). */
+export function mensagemApontaOutraConsulta(
+  texto: unknown,
+  consulta: { dataISO: string; hora?: string | null; medico?: string | null },
+  hojeISO: string,
+): boolean {
+  if (mensagemSeparaConsultas(texto)) return true;
+  const dia = String(consulta.dataISO ?? "").slice(0, 10);
+  if (datasCitadas(texto, hojeISO).filter((d) => d >= hojeISO).some((d) => d !== dia)) return true;
+  if (_horaOuPeriodoDeOutra(texto, consulta, hojeISO)) return true;
+  const citados = medicosCitadosNoTexto(semMetadados(texto));
+  const medico = String(consulta.medico ?? "").trim();
+  if (citados.length && (!medico || !citados.some((m) => medicoParecido(m, medico)))) return true;
+  // quem chama esta função não tem a lista de consultas (atalho do lembrete, "cancelamento claro"):
+  // qualquer designação que não se confere com ESTA consulta sai do atalho
+  return _designaOutraConsulta(texto, consulta, hojeISO, { numerosSoltos: true, semLista: true });
+}
+
+// DUAS OU MAIS CONSULTAS DE PÉ: o dia escrito só manda o cancelamento quando está COLADO ao
+// pedido (rodada 2, 15/12). "consigo ir dia 22, cancela", "cancela, só posso dia 22", "pode
+// cancelar. dia 22 eu consigo ir" citam o dia da consulta a que o paciente VAI — e cancelavam
+// justamente essa. Vale: (i) o dia logo depois do verbo de cancelar, na mesma oração, só com
+// palavras leves em volta ("cancela a do dia 22 por favor"); (ii) a oração que diz que NÃO vai
+// nesse dia ("amanhã não vou conseguir ir, pode cancelar"). Qualquer outra forma: a lista.
+const _PALAVRA_DE_DATA = new Set([
+  "hoje", "hj", "amanha", "depois", "dia", "dias", "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo", "feira",
+  "que", "vem", "proxima", "proximo", "prox", "semana", "mes", "janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho",
+  "agosto", "setembro", "outubro", "novembro", "dezembro", "manha", "tarde", "noite", "cedo", "as", "a", "h", "hs", "hr", "hrs",
+  "hora", "horas", "min", "de", "do", "da",
+]);
+const _LEVES_DO_PEDIDO = new Set([
+  "o", "os", "das", "dos", "no", "na", "nos", "nas", "em", "minha", "meu", "consulta", "consultas", "sessao", "horario",
+  "agendamento", "atendimento", "retorno", "marcada", "marcado", "agendada", "agendado", "para", "pra", "pro", "com", "tenho",
+  "tinha", "esta", "essa", "esse", "este", "por", "favor", "pfv", "pf", "fv", "gentileza", "obrigada", "obrigado", "obg", "ok",
+  "e", "la", "mesmo", "dr", "dra", "doutor", "doutora", "so", "apenas", "somente", "tambem", "ja", "eu", "sr", "sra",
+  // cortesia no fim do pedido ("E cancelar amanhã Muito obrigada", 03/12)
+  "muito", "muita", "grata", "grato", "agradeco", "desculpa", "desculpe", "infelizmente", "se", "possivel", "puder",
+  // "a de amanhã por volta das 10h", "lá pelas 10h", "cancelar a ida amanhã" (rodada 4)
+  "volta", "pelas", "umas", "aproximadamente", "ida", "fisioterapia", "fisio", "avaliacao",
+]);
+const _NAO_VAI_RE = /\bnao\s+(?:vou|irei|consigo|posso|poderei|conseguirei|tenho como|vai dar|da|estarei|comparecerei)\b/;
+const _CANCELAR_NEGADO_RE = /\bnao\s+(?:\w+\s+){0,2}(?:cancel\w*|desmarc\w*)\b/;
+const _DESCREVE_A_CONSULTA_RE = /\b(?:tenho|tinha|estou com|to com|marquei|agendei)\b/;
+// "agendei OUTRA para o dia 22, cancela": o dia é o da consulta NOVA — a que sai é a antiga
+const _DIZ_QUE_VAI_RE = /\b(?:consigo|posso|venho|prefiro|irei|estarei|manter|mantenho|mantem|fica|fico|quero ir|vou ir|vou sim|eu vou|essa eu|outra|outro|nova|novo|de novo|novamente|remarquei|reagendei|troquei|mudei)\b/;
+/** Um "vou" que diz que ele VAI à consulta ("tenho consulta dia 22 e vou"), e não "não vou", "vou precisar cancelar", "vou viajar". */
+function _vouQueVai(o: string): boolean {
+  return /\bvou\b/.test(
+    o.replace(/\bnao\s+vou\b/g, " ").replace(/\bvou\s+(?:precisar|ter\s+que|ter\s+de|cancelar|desmarcar|remarcar|reagendar|viajar|faltar|estar\s+fora|trabalhar)\b/g, " "),
+  );
+}
+
+function _diaColadoAoPedido(msg: string, dia: string, hojeISO: string, consultas: ConsultaMarcada[]): boolean {
+  const plano = stripAccents(semMetadados(msg).toLowerCase());
+  const nomes = new Set(consultas.flatMap((c) => stripAccents(String(c.medico ?? "").toLowerCase()).split(/[^a-z]+/).filter(Boolean)));
+  // ponto e vírgula entre dígitos são da hora/data ("15.40"), não fim de oração
+  // (o ponto de "Dr." também não fecha oração)
+  const oracoes = plano
+    .replace(/\b(dra?|sra?)\.\s*/g, "$1 ")
+    .split(/(?<!\d)[.,](?!\d)|[.,](?=\s|$)|[!?;\n]+/).map((o) => o.trim()).filter(Boolean);
+  for (const o of oracoes) {
+    if (!datasCitadas(o, hojeISO).includes(dia)) continue;
+    // (ii) a oração diz que NÃO vai nesse dia — e não é um "não vou cancelar"
+    if (_NAO_VAI_RE.test(o) && !_CANCELAR_NEGADO_RE.test(o)) return true;
+    // (iii) a oração DESCREVE a consulta que ele tem ("tenho uma consulta marcada para amanhã",
+    // "eu agendei pra hoje às 17h") e não diz que vai a ela — o pedido de cancelar é dela
+    if (_DESCREVE_A_CONSULTA_RE.test(o) && !_DIZ_QUE_VAI_RE.test(o) && !_vouQueVai(o) && !_CANCELAR_NEGADO_RE.test(o)) return true;
+    // (i) o dia vem logo depois do verbo de cancelar, só com palavras leves em volta
+    const verbos = [...o.matchAll(/\b(?:cancel\w*|desmarc\w*)\b/g)];
+    const v = verbos[verbos.length - 1];
+    if (!v || _CANCELAR_NEGADO_RE.test(o)) continue;
+    const depois = o.slice((v.index ?? 0) + v[0].length);
+    if (!datasCitadas(depois, hojeISO).includes(dia)) continue;
+    const sobra = depois
+      .replace(/\b(?:dra?|doutora?)\s+[a-z]+/g, " ") // "com dr hugo": o primeiro nome depois de "dr"
+      .split(/[^a-z]+/).filter((w) => w && !_PALAVRA_DE_DATA.has(w) && !_LEVES_DO_PEDIDO.has(w) && !nomes.has(w));
+    if (!sobra.length) return true;
+  }
+  return false;
+}
+
+const _DIAS_DA_SEMANA = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
 
 /**
  * QUAL consulta o paciente quer cancelar. Não decide SE cancela agora — isso é de
@@ -2958,13 +3399,72 @@ export function qualConsultaCancelar(a: {
   // médico dito na mensagem separa consultas de médicos diferentes
   let futuras = todas;
   const citados = medicosCitadosNoTexto(msg);
+  // O médico citado NÃO é o desta consulta (15/12): "quero cancelar a do Dr. Lucas" com só a do
+  // Dr. Hugo de pé nunca cancela a do Dr. Hugo — pergunta, dizendo qual. "o dr pediu para cancelar"
+  // não acusa nada: o medicoParecido ignora palavra de frase (sem nome para comparar, não é troca).
+  const outroMedico = (c: ConsultaMarcada): boolean =>
+    citados.length > 0 && !!String(c.medico ?? "").trim() && !citados.some((m) => medicoParecido(m, c.medico));
   if (citados.length) {
     const doMedico = todas.filter((c) => c.medico && citados.some((m) => medicoParecido(m, c.medico)));
     if (doMedico.length) futuras = doMedico;
   }
 
-  // 2. dia escrito na mensagem
+  // NOME DE MÉDICO SEM "DR" (rodada 3, 15/12): "cancela a do lucas" em resposta ao lembrete da
+  // consulta do Dr. Hugo cancelava a do Dr. Hugo — só nome depois de "dr" era lido. O nome é
+  // conferido contra os médicos das consultas DE PÉ. Ele só SEGURA (pergunta pela consulta desse
+  // médico, ou lista); nunca cancela sozinho, porque "Lucas" também pode ser o nome do paciente.
+  const _palavras = new Set(stripAccents(msg.toLowerCase()).split(/[^a-z]+/).filter(Boolean).map((w) => w.replace(/z/g, "s")));
+  const porNome = citados.length ? [] : todas.filter((c) => _tokensDeMedico(String(c.medico ?? "")).some((tk) => _palavras.has(tk)));
+  const nomeAponta = porNome.length > 0 && porNome.length < todas.length;
+  const foraDoNome = (c: ConsultaMarcada): boolean => nomeAponta && !porNome.some((x) => x.id === c.id);
+  const peloNome = (): DecisaoDoCancelar => (porNome.length === 1 ? { acao: "perguntar", consulta: porNome[0], por: "herdada" } : listar(porNome));
+  // tudo o que a frase usa para designar uma consulta confere com ESTA? (ver _designaOutraConsulta)
+  const designaOutra = (c: ConsultaMarcada): boolean =>
+    _designaOutraConsulta(msg, { dataISO: c.inicio.slice(0, 10), hora: c.inicio.slice(11, 16), medico: c.medico }, a.hojeISO, { numerosSoltos: todas.length > 1 });
+  const horaDeOutra = (c: ConsultaMarcada): boolean =>
+    _horaOuPeriodoDeOutra(
+      msg, { dataISO: c.inicio.slice(0, 10), hora: c.inicio.slice(11, 16) }, a.hojeISO,
+      todas.filter((x) => x.id !== c.id).map((x) => x.inicio.slice(11, 16)),
+    );
+
+  // 1b. A FRASE SEPARA "a que fica" DE "a que sai" ou aponta "a outra" (revisão adversarial
+  // 14/12): o dia ou o médico citado pode ser o da que FICA — nunca decide o PUT. Pergunta ou lista.
   const pede = lerPedidoDeCancelar(msg);
+  const perguntaAberta = ultima.includes(PERGUNTA_CANCELAR_MARCA);
+  // Exceção que já era regra: "manter dia 11 e cancelar amanhã" — só "manter" separa, e o dia
+  // que vem DEPOIS do verbo de cancelar aponta uma consulta só: a regra 2 (dia escrito) decide.
+  let _soFicaEDiaDepois = false;
+  {
+    const plano = stripAccents(msg.toLowerCase());
+    const fica = _FICA_RE.exec(plano);
+    if (fica && pede === "cancelar" && !mensagemSeparaConsultas(plano.replace(new RegExp(_FICA_RE.source, "g"), " "))) {
+      const verbos = [...plano.matchAll(/\b(?:cancel\w*|desmarc\w*)\b/g)];
+      const ultimo = verbos[verbos.length - 1];
+      if (ultimo && fica.index < (ultimo.index ?? 0)) {
+        const ds = datasCitadas(plano.slice((ultimo.index ?? 0) + ultimo[0].length), a.hojeISO).filter((d) => d >= a.hojeISO);
+        _soFicaEDiaDepois = futuras.filter((c) => ds.includes(c.inicio.slice(0, 10))).length === 1;
+      }
+    }
+  }
+  // Com UMA consulta de pé não há o que separar: "só vou poder semana que vem, cancela" é
+  // explicação. Só "a outra"/"não é essa" continuam segurando o cancelamento (rodada 2).
+  if (!_soFicaEDiaDepois && mensagemSeparaConsultas(msg) && (pede === "cancelar" || perguntaAberta) && (todas.length > 1 || _apontaOutra(msg))) {
+    const cPerg = perguntaAberta ? consultaDaPerguntaDeCancelar(ultima, todas, a.hojeISO) : null;
+    // "sim, só vou poder ir mês que vem": o "sim" foi para a consulta da pergunta — repete a
+    // pergunta sobre ELA (o "sim" seco fecha), em vez de perguntar da outra
+    if (cPerg && !_apontaOutra(msg) && _SIM_AO_CANCELAR_RE.test(stripAccents(msg.toLowerCase()))) {
+      return { acao: "perguntar", consulta: cPerg, por: "herdada" };
+    }
+    if (cPerg) {
+      const outras = todas.filter((c) => c.id !== cPerg.id);
+      if (outras.length === 1) return { acao: "perguntar", consulta: outras[0], por: "a_que_fica" };
+      if (outras.length > 1) return listar(outras);
+      return { acao: "perguntar", consulta: cPerg, por: "herdada" };
+    }
+    return todas.length === 1 ? { acao: "perguntar", consulta: todas[0], por: "herdada" } : listar(todas);
+  }
+
+  // 2. dia escrito na mensagem
   // dia que já passou (data de nascimento, "a consulta de ontem") não aponta consulta de pé
   const dias = datasCitadas(msg, a.hojeISO).filter((d) => d >= a.hojeISO);
   if (dias.length) {
@@ -2986,7 +3486,25 @@ export function qualConsultaCancelar(a: {
       }
     }
     if (alvo.length === 1) {
-      if (pede === "cancelar") return { acao: "cancelar", consulta: alvo[0], por: "dia_dito" };
+      if (pede === "cancelar") {
+        const diaAlvo = alvo[0].inicio.slice(0, 10);
+        // o dia é de uma consulta e o nome ou a hora são de outra ("cancela 16/12 com lucas",
+        // "cancela amanhã às 14h20" com a de amanhã às 10h): lista; com uma só de pé, pergunta
+        if (foraDoNome(alvo[0])) return listar(todas);
+        if (horaDeOutra(alvo[0])) return todas.length > 1 ? listar(todas) : { acao: "perguntar", consulta: alvo[0], por: "dia_sem_pedido" };
+        // duas ou mais de pé: o dia só decide quando está colado ao pedido (ver _diaColadoAoPedido)
+        if (todas.length > 1 && !_diaColadoAoPedido(msg, diaAlvo, a.hojeISO, todas)) return listar(todas);
+        // "terça" dito numa terça, com consulta hoje E na terça que vem: qual das duas? (rodada 2)
+        const planoDia = stripAccents(msg.toLowerCase());
+        if (
+          diaAlvo === a.hojeISO && !/\b(?:hoje|hj)\b|\bdia\s+\d|\d{1,2}\/\d{1,2}/.test(planoDia) &&
+          new RegExp(`\\b${_DIAS_DA_SEMANA[new Date(`${a.hojeISO}T12:00:00Z`).getUTCDay()]}\\b`).test(planoDia)
+        ) {
+          const em7 = futuras.filter((c) => c.inicio.slice(0, 10) === somaDias(a.hojeISO, 7));
+          if (em7.length) return listar([alvo[0], ...em7]);
+        }
+        return { acao: "cancelar", consulta: alvo[0], por: "dia_dito" };
+      }
       if (_FICA_RE.test(stripAccents(msg.toLowerCase()))) {
         const outras = futuras.filter((c) => c.id !== alvo[0].id);
         if (outras.length === 1) return { acao: "perguntar", consulta: outras[0], por: "a_que_fica" };
@@ -3001,16 +3519,35 @@ export function qualConsultaCancelar(a: {
   // 3. "sim" à pergunta que nomeou a consulta
   if (ultima.includes(PERGUNTA_CANCELAR_MARCA)) {
     const c = consultaDaPerguntaDeCancelar(ultima, todas, a.hojeISO);
-    if (c) return { acao: "cancelar", consulta: c, por: "pergunta" };
+    // médico citado que não é o da pergunta: o "sim"/pedido não vale para a consulta dela (D3);
+    // segue para a regra 5, com as consultas do médico citado
+    const foraDoMedico = !!c && ((citados.length > 0 && !futuras.some((f) => f.id === c.id)) || outroMedico(c));
+    // a hora ou o período escritos não são os da consulta da pergunta ("Sim, a das 14h20"): não vale
+    const outraHora = !!c && horaDeOutra(c);
+    // o nome dito é o do médico de OUTRA consulta de pé: pergunta por ela
+    if (c && !foraDoMedico && foraDoNome(c)) return peloNome();
+    // a resposta designa uma consulta por algo que não se confere com a da pergunta ("sim, a
+    // última", "sim, a de 22"): lista; com uma só de pé, repete a pergunta
+    if (c && !foraDoMedico && !outraHora && designaOutra(c)) return todas.length > 1 ? listar(todas) : { acao: "perguntar", consulta: c, por: "herdada" };
+    if (c && !foraDoMedico && !outraHora) return { acao: "cancelar", consulta: c, por: "pergunta" };
     // A pergunta era sobre uma consulta que não está mais de pé (ou não dizia qual): o "sim"
     // foi para ELA e não vale para outra — pergunta de novo, dizendo qual.
-    return futuras.length === 1 ? { acao: "perguntar", consulta: futuras[0], por: "herdada" } : listar(futuras);
+    if (!c) return futuras.length === 1 ? { acao: "perguntar", consulta: futuras[0], por: "herdada" } : listar(futuras);
   }
 
   // 4. resposta à mensagem de confirmação daquela consulta
   const daConf = String(a.idDaConfirmacao ?? "").trim();
   const cConf = daConf ? todas.find((c) => c.id === daConf) : undefined;
-  if (cConf) return { acao: "cancelar", consulta: cConf, por: "confirmacao" };
+  // médico citado que não é o da confirmação: a consulta dela não vale (D3)
+  if (
+    cConf && !(citados.length > 0 && !futuras.some((f) => f.id === cConf.id)) && !outroMedico(cConf) &&
+    // "cancela a das 14h20" / "a da tarde" / "a da semana que vem" em resposta ao lembrete da das 10h
+    !horaDeOutra(cConf)
+  ) {
+    if (foraDoNome(cConf)) return peloNome();
+    if (designaOutra(cConf)) return todas.length > 1 ? listar(todas) : { acao: "perguntar", consulta: cConf, por: "herdada" };
+    return { acao: "cancelar", consulta: cConf, por: "confirmacao" };
+  }
 
   // 5. uma só, ou a herdada vira pergunta
   const herdado = /^\d+$/.test(String(a.idHerdado ?? "").trim()) ? String(a.idHerdado).trim() : "";
@@ -3018,8 +3555,14 @@ export function qualConsultaCancelar(a: {
     // a conversa vinha falando de OUTRA consulta (número herdado diferente da única de pé):
     // pergunta, dizendo qual, em vez de cancelar a que sobrou
     if (herdado && herdado !== futuras[0].id) return { acao: "perguntar", consulta: futuras[0], por: "herdada" };
+    // a única de pé é de OUTRO médico que não o citado: pergunta, dizendo qual
+    if (outroMedico(futuras[0]) || horaDeOutra(futuras[0]) || designaOutra(futuras[0])) {
+      return { acao: "perguntar", consulta: futuras[0], por: "herdada" };
+    }
     return { acao: "cancelar", consulta: futuras[0], por: "unica" };
   }
+  // só o nome do médico, sem dia e sem pergunta aberta: pergunta pela consulta dele
+  if (nomeAponta) return peloNome();
   const cHerdada = herdado ? futuras.find((c) => c.id === herdado) : undefined;
   if (cHerdada) return { acao: "perguntar", consulta: cHerdada, por: "herdada" };
   return listar(futuras);
@@ -3071,9 +3614,30 @@ export function semDataHerdadaDepoisDeCancelar(
   atual: { date?: unknown; time?: unknown },
   hojeISO: string,
 ): { date: string; time: string } {
-  const disseDia = datasCitadas(mensagem, hojeISO).length > 0;
-  const disseHora = !!horaDoTexto(mensagem);
-  return { date: disseDia ? String(atual.date ?? "") : "", time: disseHora ? String(atual.time ?? "") : "" };
+  // O dia/hora que o paciente diz que NÃO pode não é o dia novo (revisão adversarial 14/12) —
+  // mas só o que está na ORAÇÃO negada: em "sextas não consigo. Pode ser segunda dia 11/1?" o
+  // dia 11/1 é o pedido e fica (15/12).
+  const _NEGA = /\bnao\s+(?:vou\s+poder|vou\s+conseguir|vai\s+dar|posso|consigo|vou|da|poderei|estarei|estou|rola|tenho\s+como|podera|vai\s+poder)\b|\bnao(?=\s*[,.;!?]|\s*$)/;
+  const texto = semMetadados(mensagem);
+  // sem negação, a mensagem inteira vale como sempre valeu (a hora "15.40", "8,40" é lida inteira)
+  if (!_NEGA.test(stripAccents(texto.toLowerCase()))) {
+    return {
+      date: datasCitadas(texto, hojeISO).length > 0 ? String(atual.date ?? "") : "",
+      time: horaDoTexto(texto) ? String(atual.time ?? "") : "",
+    };
+  }
+  // ponto e vírgula ENTRE dígitos são da hora ("15.40", "8,40"), não fim de oração
+  const oracoes = texto.split(/(?<!\d)[.,](?!\d)|[.,](?=\s)|[!?;\n]+|\bmas\b|\bporem\b|\bporém\b/i).map((o) => o.trim()).filter(Boolean);
+  const nega = (o: string) => _NEGA.test(stripAccents(o.toLowerCase()));
+  const afirmadas = oracoes.filter((o) => !nega(o));
+  const negadas = oracoes.filter(nega);
+  const diasAfirmados = afirmadas.flatMap((o) => datasCitadas(o, hojeISO));
+  const horasAfirmadas = afirmadas.map((o) => horaDoTexto(o)).filter(Boolean) as string[];
+  let date = diasAfirmados.length > 0 ? String(atual.date ?? "") : "";
+  let time = horasAfirmadas.length > 0 ? String(atual.time ?? "") : "";
+  if (date && negadas.some((o) => datasCitadas(o, hojeISO).includes(date)) && !diasAfirmados.includes(date)) date = "";
+  if (time && negadas.some((o) => horaDoTexto(o) === time) && !horasAfirmadas.includes(time)) time = "";
+  return { date, time };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3925,6 +4489,68 @@ export function recadoDoMedicoSemPedido(texto: unknown): boolean {
   return !/\b(marcar|agendar|consulta|retorno|horario|exame|laudo|receita|atestado|pedido|cirurgia|infiltra|fisio|encaixe)\b/.test(t);
 }
 
+/**
+ * Teleconsulta (14/12/2026, fato dado pelo dono: existe, mas é exceção).
+ * "pergunta" = quer saber se dá para consultar por vídeo; "marcada" = fala da teleconsulta que já tem
+ * (link, "meu modelo é teleconsulta"); null = não é sobre isso.
+ * "online" colado em agendar/marcar na mesma frase é o AGENDAMENTO ("agendar online"), não a consulta.
+ */
+export function assuntoDeTeleconsulta(texto: unknown): "pergunta" | "marcada" | null {
+  const t = stripAccents(String(texto ?? "").toLowerCase());
+  if (!t.trim() || t.length > 300) return null;
+  if (propostaComercial(texto)) return null;
+  // negação: "Não estou solicitando uma consulta online"
+  if (/\bnao\s+(estou\s+)?(solicitando|pedindo|quero|queria|preciso)\b[\s\S]{0,25}?\b(consulta|atendimento|teleconsulta|telemedicina)/.test(t)) return null;
+  const ONLINE = "online|on\\s+line|on-line|virtual|por\\s+video|video\\s*chamada|a\\s+distancia|remota|remoto";
+  const palavraTele = /\b(teleconsulta|telemedicina|teleatendimento|tele\s+consulta)\b/.test(t);
+  // 14/12 (revisão adversarial): gente online ("tem atendente online?") e pagamento online não são consulta por vídeo.
+  if (!palavraTele && /\batendentes?\b|\brecepcao\b|\brecepcionista\b|\bwhatsapp\b|\balguem\s+online\b|\bonline\s+agora\b/.test(t)) return null;
+  if (/\bpag\w+|\bpix\b|\bboleto\b|\bcartao\b|\bnota\s+fiscal\b|\breembolso\b/.test(t) &&
+    !/\b(teleconsulta|tele\s+consulta|telemedicina|video|videochamada|chamada\s+de\s+video)\b/.test(t)) return null;
+  const forte = palavraTele || /\bvideo\b|\bvirtual\b|\ba\s+distancia\b|\bremot[ao]\b/.test(t);
+  // "consulta os exames online": o médico VÊ o exame pela internet; exame/resultado/laudo/imagem
+  // entre a palavra e o online tira o par.
+  const comOnline = new RegExp(
+    `\\b(consulta|atendimento|retorno|atend\\w*|consultar|passar)\\b(?:(?!exames?|resultados?|laudos?|imagens?)[^.?!\\n]){0,40}?\\b(${ONLINE})(?![\\p{L}])`,
+    "u",
+  ).test(t);
+  const podeSer = /\b(pode\s+ser|poderia\s+ser|teria\s+como\s+ser|tem\s+como\s+ser)\b[\s\S]{0,10}?\b(online|on\s+line|on-line|virtual|por\s+video|remoto|a\s+distancia)(?![\p{L}])/u.test(t);
+  if (!palavraTele && !comOnline && !podeSer) return null;
+  // "online" é o agendamento: agend…/marc… ANTES do online, na mesma frase, e nenhuma palavra de tele.
+  if (!forte && !podeSer) {
+    for (const frase of t.split(/[.?!\n]+/)) {
+      const m = /\b(online|on\s+line|on-line)\b/.exec(frase);
+      if (!m) continue;
+      const pre = frase.slice(0, m.index);
+      const v = /\b(agend\w*|marc\w*|marqu\w*)/.exec(pre);
+      if (!v) continue;
+      // passado ou substantivo: já marcou / "agendamento" pelo site
+      if (/\b(marquei|agendei|marcamos|agendamos|marcou|agendou|marcado|agendado|marcada|agendada|agendamento|marcacao)\b/.test(pre)) return null;
+      const meio = pre.slice(v.index + v[0].length);
+      if (/\bretorno\b/.test(meio)) continue; // "marcar o retorno on-line": teleconsulta
+      if (/\bconsulta\b/.test(meio)) {
+        // "consulta" só conta se a mensagem inteira diz que é o MODO da consulta
+        if (/\b(apenas|so\s+para|so\s+pra|somente|mostrar|renovar|nao\s+(consigo|posso)\s+ir|moro|longe|viajando|outra\s+cidade|outro\s+estado|fora\s+de\s+sao\s+paulo)\b|\bver\s+(os\s+|o\s+)?(exames?|resultados?)/.test(t)) continue;
+        return null;
+      }
+      return null; // "agendar online", "marcar online": é o agendamento
+    }
+  }
+  if (/\blink\b|\bsera\s+enviado\b|\bvao\s+enviar\b|\bvai\s+ser\s+enviado\b|\brecebo\b|\breceber\s+o\s+link\b|\bmeu\s+modelo\s+e\b|\bminha\s+consulta\s+(e|sera|vai\s+ser)\b|\bminha\s+teleconsulta\b|\bentrar\s+na\s+consulta\b|\bnao\s+consegui\s+(entrar|acessar)\b|\bperdi\s+a\s+(minha\s+)?(consulta|teleconsulta)\b/.test(t)) {
+    return "marcada";
+  }
+  // mensagem curta só com a palavra de tele: "Teleconsulta", "tele consulta?"
+  if (palavraTele && t.trim().split(/\s+/).length <= 3) return "pergunta";
+  if (/\?|\btem\s+jeito\b|\btem\s+como\b|\bteria\s+como\b|\bda\s+(pra|para)\b|\be\s+possivel\b|\bseria\s+possivel\b|\bpoderia\b|\bpode\s+ser\b|\bgostaria\b|\bqueria\b|\bquero\b|\bpreciso\b|\bvoces\s+fazem\b|\bfazem\b|\batende\b/.test(t)) {
+    return "pergunta";
+  }
+  return null;
+}
+export const TEXTO_TELECONSULTA =
+  "A consulta por vídeo existe aqui na clínica, mas é exceção — depende do caso e do médico. Vou pedir para a nossa equipe ver se é possível para você e te responder por aqui. 🙏";
+export const TEXTO_TELECONSULTA_MARCADA =
+  "A consulta por vídeo é combinada com a nossa equipe. Vou passar para a nossa equipe te responder por aqui. 🙏";
+
 // PROCEDIMENTO JÁ LIBERADO PELO CONVÊNIO NÃO É CONSULTA (08/10, Jorge Zaza: "tenho
 // uma solicitação já liberada pelo convênio médico. Gostaria de agendar" recebeu a
 // lista de consultas do Dr. Luiz). Guia autorizada é procedimento — quem agenda é a
@@ -3955,6 +4581,60 @@ export const TEXTO_RAIO_X_NO_LOCAL = "Sim, fazemos raio-X aqui na clínica! 😊
 
 export const TEXTO_RECADO_DO_MEDICO =
   "Que bom que você nos procurou! 😊 Me conta o que o médico pediu: marcar uma consulta ou retorno, ou é outra coisa (exame, laudo, receita)? Assim eu já te ajudo.";
+
+/**
+ * ULTRASSOM E TOMOGRAFIA A CLÍNICA NÃO FAZ (14/12/2026, fato dado pelo dono). "Vocês fazem
+ * ultrassom?" ia para a fila (8 vezes em 60 dias) ou, junto do raio-X, recebia só "Sim, fazemos
+ * raio-X" e o ultrassom ficava sem resposta. Pergunta se a clínica faz ultrassom ou tomografia:
+ * devolve o texto pronto, ou null (pedido misto, exame em mãos, criança etc. seguem como sempre).
+ */
+export function textoExameQueNaoFazemos(texto: unknown): string | null {
+  const t = stripAccents(String(texto ?? "").toLowerCase());
+  if (!t.trim() || t.length > 200) return null;
+  if (propostaComercial(texto)) return null;
+  // 14/12 (revisão adversarial): "ultra" solto só é exame no fim da frase ou antes de "de/do/da/no/na X"
+  // ("ultra rapido", "ultra cedo" não são).
+  const ULTRA_SOLTO = "ultra(?=\\s*(?:$|[.,;:!?]|(?:de|do|da|no|na)\\s+[a-z]))";
+  // exame fora da lista na mesma pergunta: a resposta normal cuida da pergunta inteira
+  if (/\b(ressonanc\w*|densitometr\w*|eletroneuro\w*|eletromiograf\w*|cintilograf\w*|exame\s+de\s+sangue|hemograma)/.test(t)) return null;
+  const EXAME_US = new RegExp(`\\b(ultras{1,2}o(?:m|ns)|ultra[\\s-]som|ultrassonografia|usg|${ULTRA_SOLTO})\\b`);
+  const EXAME_TOMO = /\b(tomografias?)\b/;
+  const EXAME_RX = /\b(rx|raio[\s-]*x|radiografia)\b/;
+  const us = EXAME_US.test(t);
+  const tomo = EXAME_TOMO.test(t);
+  if (!us && !tomo) return null;
+  // mandando exame, pedido, resultado, infiltração guiada, pedido misto, criança/gestante: segue o fluxo de sempre
+  if (/\b(pedido|resultado|laudo|imagens?|envi\w*|mandar|mandei|levar|trazer)\b/.test(t)) return null;
+  if (/\b(infiltra|guiad)/.test(t)) return null;
+  if (/\b(marcar|agendar|agendamento|consultas?|encaixe|retorno)\b/.test(t)) return null;
+  if (/\b(crianc|bebe|gestant|gravid|filh)/.test(t)) return null;
+  if (tipoDeRaioXEspecifico(texto)) return null;
+  const exame = `(ultras{1,2}o(?:m|ns)|ultra[\\s-]som|ultrassonografia|usg|${ULTRA_SOLTO}|tomografias?)`;
+  const verbo = "(faz|fazem|realiza|realizam|tem|tira|tiram|oferece|oferecem|da\\s+pra\\s+fazer|tem\\s+como\\s+fazer)";
+  const comVerbo = new RegExp(`\\b${verbo}\\b[\\s\\S]{0,30}\\b${exame}\\b`).test(t);
+  const soONome = /\?/.test(t) &&
+    t.replace(new RegExp(`\\b(ultras{1,2}o(?:m|ns)|ultra[\\s-]som|ultrassonografia|usg|${ULTRA_SOLTO}|tomografias?|rx|raio[\\s-]*x|radiografia|e|ou|oi+|ola)\\b`, "g"), "").replace(/[^a-z0-9]/g, "") === "";
+  if (!comVerbo && !soONome) return null;
+  if (!soONome && !(/\?/.test(t) || /\b(voces|vcs|ai|no\s+local|na\s+clinica|a\s+clinica)\b/.test(t))) return null;
+  const lista = us && tomo ? "ultrassom e tomografia" : us ? "ultrassom" : "tomografia";
+  if (EXAME_RX.test(t)) {
+    return `Raio-X nós fazemos aqui na clínica, sim! 😊 Já ${lista}, não. Posso te ajudar com mais alguma coisa?`;
+  }
+  return `${lista.charAt(0).toUpperCase()}${lista.slice(1)} nós não fazemos aqui na clínica. 🙏 Posso te ajudar com mais alguma coisa?`;
+}
+
+/** "Fisioterapia pélvica" (a clínica não faz): não é pedido da nossa fisioterapia. */
+export function fisioterapiaQueNaoFazemos(texto: unknown): boolean {
+  const t = stripAccents(String(texto ?? "").toLowerCase());
+  if (!t.trim() || t.length > 200) return false;
+  // 14/12 (revisão adversarial): pedido de consulta/cancelamento, negação da pélvica e outra parte do corpo seguem o fluxo normal.
+  if (/\b(marcar|agendar|agendamento|consulta|cancel\w*|desmarc\w*|remarc\w*|reagend\w*)\b/.test(t)) return false;
+  if (/\bpelvica\s+nao\b|\bnao\s+e\s+(?:fisio\w*\s+)?pelvica\b|\bnao\s+quero\s+(?:fisio\w*\s+)?pelvica\b/.test(t)) return false;
+  if (/\b(joelho|ombro|coluna|quadril|tornozelo|punho|cotovelo|lombar|cervical|pe|mao)\b/.test(t)) return false;
+  return /\bfisio\w*\s+(?:d[oae]s?\s+)?(?:pelvic[ao]s?|assoalho\s+pelvic[ao]s?|uroginecologica)\b/.test(t);
+}
+export const TEXTO_SEM_FISIOTERAPIA_PELVICA =
+  "Fisioterapia pélvica nós não fazemos aqui na clínica. 🙏 Posso te ajudar com mais alguma coisa?";
 
 /** Consulta existe e o paciente vai manter: confirmação simples (07/10, Vivi). */
 export function textoConsultaMantida(inicio: string, medico: string, hojeISO: string): string {
@@ -4419,8 +5099,18 @@ export function propostaComercial(texto: unknown): boolean {
   const t = String(texto ?? "");
   return _VENDA_RE.filter((r) => r.test(t)).length >= 2;
 }
+/** Disparo em massa para médicos: "Olá, Dr.(a)!" + linha de descadastro. Paciente não escreve assim. */
+export function propagandaEmMassa(texto: unknown): boolean {
+  const t = stripAccents(String(texto ?? "").toLowerCase());
+  const tratamento = /\bdra?\.?\s*\(\s*[ao]\s*\)/.test(t);
+  const descadastro = /caso\s+nao\s+deseje\s+mais\s+receber|\b(digite|responda)\s+["'\u201c\u201d]?sair\b/.test(t);
+  return tratamento && descadastro;
+}
+// 14/12/2026 (decisão do dono): propaganda é "agradecer e encerrar". O texto antigo prometia
+// registrar para a administração e retornar; ninguém faz isso. O começo (até "pacientes") é a
+// chave que o index.ts procura no banco para reconhecer conversa de vendedor: não mudar.
 export const TEXTO_PROPOSTA_COMERCIAL =
-  "Obrigada pelo contato! 😊 Este WhatsApp é o atendimento de pacientes da clínica. Deixei sua mensagem registrada aqui para a administração avaliar — se houver interesse, entram em contato.";
+  "Obrigada pelo contato! 😊 Este WhatsApp é o atendimento de pacientes da clínica, então não damos andamento a esse tipo de mensagem por aqui. Agradecemos a compreensão! 🙏";
 
 // "NÃO É POSSÍVEL CONFIRMAR UM ATENDIMENTO CONFIRMADO" (24/11, Santa 23/11): ela disse "vou
 // manter o de hoje", o Amigo respondeu 400 com essa frase — a consulta JÁ estava confirmada —
@@ -4455,6 +5145,87 @@ export function perguntaSobreProntoAtendimento(texto: unknown): boolean {
 export const TEXTO_SEM_PRONTO_ATENDIMENTO =
   "A clínica não tem pronto atendimento: atendemos só com hora marcada. 🙏 Se for uma emergência, procure um pronto-socorro. " +
   "Se quiser, me conta a região (joelho, coluna, ombro…) que eu procuro o primeiro horário disponível para você.";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DOR É URGÊNCIA ANTES DA PALAVRA-CHAVE (14/12/2026, etapa 2 da avaliação do mês)
+//
+// Medido em 60 dias (194 mensagens com urgência clínica): o bloco da urgência só rodava quando
+// nenhuma palavra-chave tinha decidido antes, e "cirurgia", "infiltra", "fisio" e o pedido de
+// atendente passavam na frente. 08/12 17h38: "Fiz cirurgia com ele a 4 semanas e estou com muita
+// dor" virou "prefere que eu deixe registrado?"; 09/11: dor e inchaço 12 dias depois da
+// infiltração seguiu como assunto de infiltração. A guarda de ficha com gente calou outras 100;
+// a parte dela está no resgate (decidirResgate, _shared/atendimento.ts), que usa este leitor.
+//
+// `dorDoPaciente` é o crivo comum, de propósito mais estreito que o leitor de urgência:
+//  · tiradas as palavras do serviço (urgência, emergência, pronto-socorro, plantão), a mensagem
+//    ainda é urgência clínica para o leitor de sempre, com as exceções dele: "fisioterapia com
+//    urgência" e "fazem cirurgia de emergência?" são agenda e pergunta, e quem só conta que já
+//    passou no pronto-socorro não é urgência de novo — seguem pela palavra-chave;
+//  · o paciente NOMEIA dor ou sinal agudo (inchaço, febre, secreção, sangramento, travou, não
+//    consegue andar). "Machuquei o outro ombro, talvez precise de infiltração nele também
+//    hahaha" (19/11) e "meu joelho está inflamado, essa infiltração ajuda?" (26/11) disparam o
+//    leitor de urgência, mas são assunto de infiltração — ficam com a palavra-chave;
+//  · propaganda que cita dor não conta (Torxis, 27/10 e 25/11).
+const _PALAVRAS_DO_SERVICO_DE_URGENCIA_RE =
+  /urg[eê]n(?:cia|te)s?|emerg[eê]ncias?|pronto[\s-]*(?:atendimento|socorro)|plant[aã]o/gi;
+const _PARTE_DO_CORPO_RE = /\b(?:joelho|coluna|costas|lombar|pescoco|ombro|perna|braco|quadril|dedo|mao|pe|tornozelo|cotovelo|punho)\b/;
+const _SINAL_DE_DOR_RE =
+  /\b(?:dor|dores|doendo|doi|doer|dolorid[oa]s?|inchad[oa]s?|inchaco|inchou|febre|febril|secrecao|infeccao|infeccionad[oa]|sangrando|sangramento)\b|\b(?:com|saindo|tem) pus\b|\bpus (?:nao|saindo)\b|\bnao (?:consigo|posso) (?:andar|caminhar|pisar|levantar|mexer|dobrar)\b/;
+// A dor passou ou não há dor (E2a, revisão adversarial de 14/12): "a dor forte passou, obrigada!",
+// "não tenho mais tanta dor". A melhora NEGADA ("não melhorou", "não passou") continua sendo dor.
+// "melhorou"/"aliviou" valem soltos; "passou"/"sumiu" só quando o sujeito é a dor ("a dor forte
+// passou", "já passou a dor") — "passou mal", "passou uma semana", "passou o efeito da infiltração",
+// "meu filho sumiu com o pedido" não dizem que a dor passou (ajuste de 14/12, depois do 1º corte).
+const _MARCAS_DE_DOR_QUE_PASSOU = [
+  /\b(?:melhorou|melhorei|melhorando|aliviou)\b/g,
+  /\b(?:dor|dores|incomodo)\b[^.!?;]{0,40}?\b(?:passou|sumiu)\b(?!\s+(?:o|a|os|as|um|uma|uns|umas|mal|no|na|nos|nas|pelo|pela|por|em|com|de|do|da|\d))/g,
+  /\b(?:passou|sumiu)\s+(?:a|as|minha|essa|aquela)\s+dor(?:es)?\b/g,
+  /(?<!\bnao\b[^.!?]{0,25})\bsem dor\b/g,
+  /\bnao tenho (?:mais )?(?:tanta |muita |nenhuma )?dor\b/g,
+  /\bnao estou (?:mais )?com dor\b/g,
+  /\bnao sinto (?:mais )?dor\b/g,
+  /\bnao (?:esta|ta) (?:mais )?doendo\b/g,
+];
+const _MELHORA_NEGADA_RE = /\bnao (?:\w+ )?(?:\w+ )?(?:melhorou|melhorei|passou|aliviou|sumiu)\b/g;
+// depois da melhora, a dor continua: "melhorou um pouco mas ainda dói", "passou uns dias mas voltou"
+const _DOR_PERSISTE_RE = /\b(?:ainda|continua|continuo|continuam|voltou|voltaram|de novo|novamente|piorou|piorando)\b/;
+
+function _dorPassou(norm: string): boolean {
+  // tira as melhoras negadas e vê se sobra alguma marca de que a dor passou — sem "ainda dói" depois
+  const t = norm.replace(_MELHORA_NEGADA_RE, " ");
+  for (const re of _MARCAS_DE_DOR_QUE_PASSOU) {
+    for (const m of t.matchAll(re)) {
+      if (!_DOR_PERSISTE_RE.test(t.slice((m.index ?? 0) + m[0].length))) return true;
+    }
+  }
+  return false;
+}
+
+export function dorDoPaciente(mensagem: unknown): boolean {
+  const t = String(mensagem ?? "");
+  if (!t.trim()) return false;
+  if (propostaComercial(t)) return false;
+  const semServico = t.replace(_PALAVRAS_DO_SERVICO_DE_URGENCIA_RE, " ");
+  if (classificarUrgencia(semServico) !== "clinica") return false;
+  const norm = stripAccents(semServico.toLowerCase());
+  if (_dorPassou(norm)) return false;
+  if (_SINAL_DE_DOR_RE.test(norm)) return true;
+  // "travou" só é sinal de dor se o texto cita uma parte do corpo ("o site travou" não é)
+  return /\b(?:travou|travad[oa])\b/.test(norm) && _PARTE_DO_CORPO_RE.test(norm);
+}
+
+// As palavras-chave que perdem para a dor. A lista de espera fica de fora de propósito: quem
+// pede a lista dizendo que está com dor quer a lista ("Não posso / Sair" já foi lido como
+// urgência, 12/11).
+const _INTENTS_QUE_PERDEM_PARA_A_DOR = new Set(["falar_com_atendente", "solicitar_infiltracao", "solicitar_fisioterapia"]);
+
+/** A palavra-chave decidiu `intentDaPalavra`, mas a mensagem é dor: a urgência passa na frente? */
+export function urgenciaVenceAPalavraChave(mensagem: unknown, intentDaPalavra: unknown): boolean {
+  if (!_INTENTS_QUE_PERDEM_PARA_A_DOR.has(String(intentDaPalavra ?? ""))) return false;
+  // a mensagem INTEIRA também tem de ser urgência: o bloco da urgência decide sobre o texto todo
+  // (E3); sem isso a palavra-chave cairia e nada a substituiria.
+  return dorDoPaciente(mensagem) && classificarUrgencia(String(mensagem ?? "")) === "clinica";
+}
 
 // "EU FIZ A RESSONÂNCIA" NÃO É PEDIDO DE CONSULTA (15/10, Tania: era para autorizar a
 // infiltração e recebeu horários de dois médicos). Aviso de exame feito, sem verbo de

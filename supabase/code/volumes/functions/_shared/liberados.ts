@@ -250,8 +250,12 @@ export const INTENT_AVISO_DE_LIBERACAO = "liberado_aviso";
 export const AGENDA_DIAS_ANTES = 8;
 export const AGENDA_DIAS_DEPOIS = 80;
 
+// SÓ DE MANHÃ (14/12/2026, decisão do dono na avaliação do mês): de 14/11 a 14/12, 57% dos
+// avisos saíam depois do meio-dia (o pico era das 15h às 17h), quando a equipe responde em
+// 30 min a 13–26% das respostas do paciente. Quem é liberado à tarde recebe o aviso às 8h30
+// do próximo dia útil. Para voltar ao dia inteiro: FIM_DO_AVISO_MIN = 17 * 60 + 30.
 const INICIO_DO_AVISO_MIN = 8 * 60 + 30;
-const FIM_DO_AVISO_MIN = 17 * 60 + 30;
+const FIM_DO_AVISO_MIN = 11 * 60 + 30;
 
 export function primeiroNome(nome: unknown): string {
   const p = String(nome ?? "").trim().split(/\s+/)[0] ?? "";
@@ -273,7 +277,7 @@ export function celularParaEnvio(tel: unknown): string | null {
   return d.length === 11 && d[2] === "9" ? `55${d}` : null;
 }
 
-/** seg-sex, 8h30-17h30, fora de feriado: a resposta tem que encontrar a equipe na clínica */
+/** seg-sex, 8h30-11h30, fora de feriado: a resposta tem que encontrar a equipe na clínica */
 export function podeAvisarAgora(a: { diaDaSemana: number; minutos: number; feriado: boolean }): boolean {
   if (a.feriado || a.diaDaSemana < 1 || a.diaDaSemana > 5) return false;
   return a.minutos >= INICIO_DO_AVISO_MIN && a.minutos < FIM_DO_AVISO_MIN;
