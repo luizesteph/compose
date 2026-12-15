@@ -2677,11 +2677,22 @@ export function podeCancelarSemPerguntar(a: {
   atual: unknown;
   anterioresDoPaciente?: unknown[] | null;
   ultimaDaJulia?: unknown;
+  /**
+   * esta conversa marcou uma consulta nos últimos minutos (marcouHaPoucoNaConversa) ou já
+   * concluiu um cancelamento nas últimas 24 h: a palavra solta não cancela sem a pergunta
+   */
+  marcouHaPouco?: boolean;
 }): boolean {
   const agora = lerPedidoDeCancelar(a.atual);
+  const _ultimaEhAPergunta = String(a.ultimaDaJulia ?? "").includes(PERGUNTA_CANCELAR_MARCA);
+  // "CANCELAR" SOLTO MINUTOS DEPOIS DE MARCAR (06/12, Fabi; etapa 1 de 14/12): a consulta tinha
+  // sido marcada 3 min antes e a palavra solta cancelou na hora. Pedido de até 3 palavras, com
+  // marcação recente na conversa, passa pela pergunta que diz qual consulta; com motivo escrito
+  // ("me enganei de unidade, quero cancelar") segue direto.
+  if (a.marcouHaPouco && !_ultimaEhAPergunta && agora === "cancelar" && _pedidoSolto(a.atual)) return false;
   if (agora === "cancelar") return true;
   if (agora === "remarcar") return false;
-  if (String(a.ultimaDaJulia ?? "").includes(PERGUNTA_CANCELAR_MARCA)) {
+  if (_ultimaEhAPergunta) {
     const t = stripAccents(String(a.atual ?? "").toLowerCase()).trim();
     // pergunta e pedido de tempo ("Ok, vou ver e te falo") não são o "sim" (15/11)
     if (t.includes("?") || pedeParaEsperar(t)) return false;
@@ -2719,6 +2730,350 @@ export function textoPerguntaCancelar(a: { dataISO: unknown; hora: unknown; medi
     `${PERGUNTA_CANCELAR_MARCA} sua consulta${quando ? ` ${quando}` : ""}${medico ? ` com ${medico}` : ""}? ` +
     "Se preferir *remarcar* para outro dia, é só me dizer que eu vejo os horários. 🙏"
   );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CANCELAR A CONSULTA CERTA (14/12/2026, etapa 1 da avaliação do mês 14/11–14/12)
+// ─────────────────────────────────────────────────────────────────────────────
+// O número da consulta chegava ao cancelar HERDADO da conversa (o classificador o copia do
+// estado ou do histórico) e o PUT saía sem ninguém conferir de que dia era aquela consulta. A
+// resposta "Agendamento N cancelado com sucesso" era reescrita pelo modelo com a data e a hora
+// que estavam na conversa: 25/11 "marcada para amanhã" (era a de hoje), 03/12 "às 8h40" (era
+// 10h20). Com duas consultas, a lista numerada também era reescrita (sem os números internos) e
+// nenhuma das 3 conversas de 60 dias concluiu (06/11, 01/12 Telma, 14/12 Renato).
+//
+// Regra: quem decide QUAL consulta é a lista de consultas de pé lida do Amigo, cruzada com o
+// que o paciente escreveu (dia, número da lista, "sim" à pergunta que nomeou a consulta). O
+// número herdado sozinho nunca decide: no máximo vira a pergunta "Quer que eu cancele sua
+// consulta de …?". A exceção é a resposta à mensagem de confirmação (index.ts, _viaConfirmacaoC),
+// onde a consulta vem da linha da própria mensagem.
+export type ConsultaMarcada = { id: string; inicio: string; medico: string };
+
+/** As consultas de hoje em diante, não canceladas, em ordem, lidas da resposta do Amigo. */
+export function consultasFuturas(atts: unknown, hojeISO: string): ConsultaMarcada[] {
+  const out: ConsultaMarcada[] = [];
+  for (const bruto of Array.isArray(atts) ? atts : []) {
+    if (!bruto || typeof bruto !== "object") continue;
+    const a = bruto as Record<string, unknown>;
+    const status = String(a.status ?? "").toLowerCase();
+    if (["cancelled", "canceled", "cancelado", "cancelada"].includes(status) || a.canceled === true || a.canceled === "true") continue;
+    const ini = String(a.start_date ?? a.date ?? "").replace(" ", "T").slice(0, 16);
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(ini) || ini.slice(0, 10) < hojeISO) continue;
+    const id = String(a.id ?? "").trim();
+    if (!/^\d+$/.test(id)) continue;
+    const u = a.user as Record<string, unknown> | null | undefined;
+    out.push({ id, inicio: ini, medico: String(a.doctor_name ?? a.user_name ?? u?.name ?? "").trim() });
+  }
+  return out.sort((x, y) => (x.inicio < y.inicio ? -1 : x.inicio > y.inicio ? 1 : 0));
+}
+
+/**
+ * Os dias que a mensagem cita, em ISO e em ordem: "hoje", "amanhã", "depois de amanhã",
+ * "dia 11", "04/12", "4 de janeiro", "sexta". Sem interpretar (pedido, exclusão, passado): quem
+ * usa cruza com as consultas que existem. Vazio = o paciente não disse dia nenhum.
+ */
+export function datasCitadas(texto: unknown, hojeISO: string): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(hojeISO))) return [];
+  let t = stripAccents(semMetadados(texto).toLowerCase()).replace(/\s+/g, " ");
+  if (!t.trim()) return [];
+  const out = new Set<string>();
+  if (/\bdepois de amanha\b/.test(t)) {
+    out.add(somaDias(hojeISO, 2));
+    t = t.replace(/\bdepois de amanha\b/g, " ");
+  }
+  if (/\b(hoje|hj)\b/.test(t)) out.add(hojeISO);
+  if (/\bamanha\b/.test(t)) out.add(somaDias(hojeISO, 1));
+  // 04/12 · 4/12/26
+  for (const m of t.matchAll(/(?<![\d/])(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{2}|\d{4}))?(?![\d/])/g)) {
+    const iso = dataDDMM(Number(m[1]), Number(m[2]), m[3], hojeISO);
+    if (iso) out.add(iso);
+  }
+  // 4 de janeiro · dia 4 de janeiro
+  const comMes = new RegExp(`\\b(\\d{1,2})\\s+de\\s+${MESES_RE}\\b`, "g");
+  for (const m of t.matchAll(comMes)) {
+    const mes = mesPedido(m[2], hojeISO);
+    if (mes && dataValida(mes.y, mes.m, Number(m[1]))) out.add(isoDe(mes.y, mes.m, Number(m[1])));
+  }
+  t = t.replace(comMes, " ");
+  // dia 11
+  for (const m of t.matchAll(/\bdia\s+(\d{1,2})(?![\d/:h])/g)) {
+    const iso = proximoDiaDoMes(Number(m[1]), hojeISO);
+    if (iso) out.add(iso);
+  }
+  // sexta · segunda-feira: a próxima a partir de hoje (hoje conta)
+  const hojeDia = diaDaSemanaISO(hojeISO);
+  for (const m of t.matchAll(new RegExp(`\\b${DIA_RE}`, "gu"))) {
+    const dia = DIAS_NOMES.indexOf(m[1]);
+    if (dia >= 0) out.add(somaDias(hojeISO, (dia - hojeDia + 7) % 7));
+  }
+  return [...out].sort();
+}
+
+// "Cancelar", "Cancelar por favor", "Quero cancelar": pedido sem motivo nem detalhe.
+function _pedidoSolto(texto: unknown): boolean {
+  const palavras = stripAccents(semMetadados(texto).toLowerCase()).replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
+  return palavras.length > 0 && palavras.length <= 3;
+}
+
+/**
+ * Houve marcação nesta conversa nos últimos `janelaMin` minutos? Marcação = auditoria da Julia
+ * (booked_event_id, em qualquer intenção: a marcação que nasce do cadastro grava "cadastrar")
+ * ou a linha do site ("Agendamento via widget: …").
+ */
+export function marcouHaPoucoNaConversa(
+  linhas: Array<{ ai_entities?: unknown; message_text?: unknown; created_at?: unknown } | null> | null | undefined,
+  agoraMs: number,
+  janelaMin = 30,
+): boolean {
+  return (linhas || []).some((l) => {
+    if (!l) return false;
+    const quando = Date.parse(String(l.created_at ?? ""));
+    if (!Number.isFinite(quando) || agoraMs - quando > janelaMin * 60_000 || quando > agoraMs + 60_000) return false;
+    const ent = (l.ai_entities || {}) as Record<string, unknown>;
+    return !!ent.booked_event_id || String(l.message_text ?? "").startsWith("Agendamento via widget");
+  });
+}
+
+function _ddmmDaConsulta(c: ConsultaMarcada): string {
+  return `${c.inicio.slice(8, 10)}/${c.inicio.slice(5, 7)}`;
+}
+
+// A lista que a Julia mostra quando há mais de uma consulta de pé. A marca fixa identifica a
+// lista no turno seguinte; a ordem que vale é a do TEXTO mostrado, não a da agenda de agora.
+export const LISTA_CANCELAR_MARCA = "Qual delas você quer *cancelar*?";
+export function textoListaParaCancelar(consultas: ConsultaMarcada[], _hojeISO: string): string {
+  const linhas = consultas.slice(0, 5).map((c, i) =>
+    `${i + 1}. ${formatDateLabel(c.inicio.slice(0, 10))} às ${c.inicio.slice(11, 16)}${c.medico ? ` com ${c.medico}` : ""}`);
+  return `Encontrei mais de uma consulta no seu nome. ${LISTA_CANCELAR_MARCA}\n\n${linhas.join("\n")}\n\nResponda com o número. 🙏`;
+}
+
+const _ORDINAIS_DA_LISTA: Array<[RegExp, number]> = [
+  [/^(?:a |o |na |no )?primeir[ao](?: opcao| consulta)?$/, 1],
+  [/^(?:a |o |na |no )?segund[ao](?: opcao| consulta)?$/, 2],
+  [/^(?:a |o |na |no )?terceir[ao](?: opcao| consulta)?$/, 3],
+];
+
+/**
+ * A resposta à lista numerada do cancelar. Lê o NÚMERO ("1", "a 2", "1 . 02/12 as 11h20",
+ * "a segunda") contra as linhas do texto que a Julia mandou e devolve a consulta de pé com
+ * aquele dia e hora. Número que contradiz o dia escrito, número fora da lista ou consulta que
+ * sumiu da agenda: null (a lista volta). Resposta só com dia/hora não é lida aqui — cai na
+ * regra do dia dito, que pergunta antes (14/12, Renato: "Hoje as 18 / 17" não dizia se era a
+ * que ficava ou a que saía).
+ */
+export function escolhaNaListaDeCancelar(
+  resposta: unknown,
+  listaMostrada: unknown,
+  futuras: ConsultaMarcada[],
+  hojeISO: string,
+): ConsultaMarcada | null {
+  const lista = String(listaMostrada ?? "");
+  if (!lista.includes(LISTA_CANCELAR_MARCA)) return null;
+  const linhas = new Map<number, { ddmm: string; hora: string }>();
+  for (const m of lista.matchAll(/^(\d)\. (\d{2}\/\d{2}) \([^)]*\) às (\d{2}:\d{2})/gm)) {
+    linhas.set(Number(m[1]), { ddmm: m[2], hora: m[3] });
+  }
+  const t = stripAccents(semMetadados(resposta).toLowerCase()).replace(/\s+/g, " ").trim();
+  let n: number | null = null;
+  const num = /^(?:a |o |opcao |numero |n )?([1-9])(?:\s*[.)\-:,ªº°]|\s|$)/.exec(t);
+  if (num) n = Number(num[1]);
+  else for (const [re, k] of _ORDINAIS_DA_LISTA) if (re.test(t.replace(/[.!]+$/, ""))) n = k;
+  if (n === null) return null;
+  const linha = linhas.get(n);
+  if (!linha) return null;
+  const consulta = futuras.find((c) => _ddmmDaConsulta(c) === linha.ddmm && c.inicio.slice(11, 16) === linha.hora) || null;
+  if (!consulta) return null;
+  // "1 - 09/12" com a linha 1 em 02/12: o número e o dia não batem — não escolhe sozinho
+  const resto = num ? t.slice(num[0].length) : "";
+  const dias = datasCitadas(resto, hojeISO);
+  if (dias.length && !dias.includes(consulta.inicio.slice(0, 10))) return null;
+  return consulta;
+}
+
+/**
+ * A consulta que a pergunta "Quer que eu *cancele* sua consulta de …?" nomeou, achada entre as
+ * de pé pelo dia e pela hora escritos NA PERGUNTA. O "sim" do paciente vale para ela — não para
+ * o número que o classificador trouxe no turno seguinte.
+ */
+export function consultaDaPerguntaDeCancelar(pergunta: unknown, futuras: ConsultaMarcada[], hojeISO: string): ConsultaMarcada | null {
+  const p = String(pergunta ?? "");
+  const i = p.indexOf(PERGUNTA_CANCELAR_MARCA);
+  if (i < 0) return null;
+  const frase = p.slice(i, p.indexOf("?", i) < 0 ? undefined : p.indexOf("?", i));
+  const hora = /às (\d{2}:\d{2})/.exec(frase)?.[1] || "";
+  let dia = "";
+  const dm = /(\d{2})\/(\d{2})/.exec(frase);
+  if (dm) dia = dataDDMM(Number(dm[1]), Number(dm[2]), undefined, hojeISO) || "";
+  else if (/\bde hoje\b/.test(frase)) dia = hojeISO;
+  if (!dia || !hora) return null;
+  const achadas = futuras.filter((c) => c.inicio.slice(0, 10) === dia && c.inicio.slice(11, 16) === hora);
+  return achadas.length === 1 ? achadas[0] : null;
+}
+
+export type DecisaoDoCancelar =
+  | { acao: "cancelar"; consulta: ConsultaMarcada; por: "numero_da_lista" | "dia_dito" | "pergunta" | "confirmacao" | "unica" }
+  | { acao: "perguntar"; consulta: ConsultaMarcada; por: "dia_sem_pedido" | "dia_sem_consulta" | "a_que_fica" | "herdada" }
+  | { acao: "listar"; consultas: ConsultaMarcada[] }
+  | { acao: "nenhuma" };
+
+const _FICA_RE = /\b(manter|mantem|mantenho|mantenha|mantenham|ficar com|fico com|vou ficar)\b/;
+
+/**
+ * QUAL consulta o paciente quer cancelar. Não decide SE cancela agora — isso é de
+ * podeCancelarSemPerguntar (pedido explícito, "sim" à pergunta). Ordem:
+ *  1. resposta à lista numerada → a linha escolhida;
+ *  2. dia escrito na mensagem → a consulta daquele dia (com o verbo de cancelar na frase,
+ *     cancela; sem ele, pergunta; "manter dia 11" → pergunta pela outra; dia sem consulta →
+ *     pergunta ou lista, nunca cancela a de outro dia);
+ *  3. "sim" à pergunta → a consulta que a pergunta nomeou;
+ *  4. resposta à mensagem de confirmação → a consulta daquela mensagem;
+ *  5. uma consulta só → ela; mais de uma → pergunta pela herdada, ou lista.
+ */
+export function qualConsultaCancelar(a: {
+  futuras: ConsultaMarcada[];
+  mensagem: unknown;
+  ultimaDaJulia?: unknown;
+  /** número que veio do classificador / do estado da conversa */
+  idHerdado?: unknown;
+  /** consulta da mensagem de confirmação a que o paciente responde */
+  idDaConfirmacao?: unknown;
+  hojeISO: string;
+}): DecisaoDoCancelar {
+  const todas = a.futuras || [];
+  if (!todas.length) return { acao: "nenhuma" };
+  const msg = semMetadados(a.mensagem);
+  const ultima = String(a.ultimaDaJulia ?? "");
+  const listar = (cs: ConsultaMarcada[]): DecisaoDoCancelar => ({ acao: "listar", consultas: cs });
+
+  // 1. resposta à lista
+  if (ultima.includes(LISTA_CANCELAR_MARCA)) {
+    const c = escolhaNaListaDeCancelar(msg, ultima, todas, a.hojeISO);
+    if (c) return { acao: "cancelar", consulta: c, por: "numero_da_lista" };
+    // resposta que não é número, nem dia, nem médico ("nenhuma", "as duas", número que não
+    // bate): a lista volta — nunca cai nas regras de baixo, que escolheriam sozinhas
+    const _comNumero = /^\s*(?:a |o |opcao |numero |n )?\d(?:\s*[.)\-:,]|\s|$)/i.test(stripAccents(msg.toLowerCase()));
+    if (_comNumero || (!datasCitadas(msg, a.hojeISO).some((d) => d >= a.hojeISO) && !medicosCitadosNoTexto(msg).length)) return listar(todas);
+  }
+
+  // médico dito na mensagem separa consultas de médicos diferentes
+  let futuras = todas;
+  const citados = medicosCitadosNoTexto(msg);
+  if (citados.length) {
+    const doMedico = todas.filter((c) => c.medico && citados.some((m) => medicoParecido(m, c.medico)));
+    if (doMedico.length) futuras = doMedico;
+  }
+
+  // 2. dia escrito na mensagem
+  const pede = lerPedidoDeCancelar(msg);
+  // dia que já passou (data de nascimento, "a consulta de ontem") não aponta consulta de pé
+  const dias = datasCitadas(msg, a.hojeISO).filter((d) => d >= a.hojeISO);
+  if (dias.length) {
+    const noDia = (ds: string[]) => futuras.filter((c) => ds.includes(c.inicio.slice(0, 10)));
+    let alvo = noDia(dias);
+    if (alvo.length > 1) {
+      // dois dias na frase: vale o que vem depois do (último) verbo de cancelar
+      const plano = stripAccents(msg.toLowerCase());
+      const verbos = [...plano.matchAll(/\b(?:cancel\w*|desmarc\w*)\b/g)];
+      const ultimo = verbos[verbos.length - 1];
+      if (ultimo) {
+        const depois = noDia(datasCitadas(plano.slice((ultimo.index ?? 0) + ultimo[0].length), a.hojeISO));
+        if (depois.length === 1) alvo = depois;
+      }
+      if (alvo.length > 1) {
+        const hora = horaDoTexto(msg);
+        const naHora = hora ? alvo.filter((c) => c.inicio.slice(11, 16) === hora) : [];
+        if (naHora.length === 1) alvo = naHora;
+      }
+    }
+    if (alvo.length === 1) {
+      if (pede === "cancelar") return { acao: "cancelar", consulta: alvo[0], por: "dia_dito" };
+      if (_FICA_RE.test(stripAccents(msg.toLowerCase()))) {
+        const outras = futuras.filter((c) => c.id !== alvo[0].id);
+        if (outras.length === 1) return { acao: "perguntar", consulta: outras[0], por: "a_que_fica" };
+        if (outras.length > 1) return listar(outras);
+      }
+      return { acao: "perguntar", consulta: alvo[0], por: "dia_sem_pedido" };
+    }
+    if (alvo.length > 1) return listar(alvo);
+    return futuras.length === 1 ? { acao: "perguntar", consulta: futuras[0], por: "dia_sem_consulta" } : listar(futuras);
+  }
+
+  // 3. "sim" à pergunta que nomeou a consulta
+  if (ultima.includes(PERGUNTA_CANCELAR_MARCA)) {
+    const c = consultaDaPerguntaDeCancelar(ultima, todas, a.hojeISO);
+    if (c) return { acao: "cancelar", consulta: c, por: "pergunta" };
+    // A pergunta era sobre uma consulta que não está mais de pé (ou não dizia qual): o "sim"
+    // foi para ELA e não vale para outra — pergunta de novo, dizendo qual.
+    return futuras.length === 1 ? { acao: "perguntar", consulta: futuras[0], por: "herdada" } : listar(futuras);
+  }
+
+  // 4. resposta à mensagem de confirmação daquela consulta
+  const daConf = String(a.idDaConfirmacao ?? "").trim();
+  const cConf = daConf ? todas.find((c) => c.id === daConf) : undefined;
+  if (cConf) return { acao: "cancelar", consulta: cConf, por: "confirmacao" };
+
+  // 5. uma só, ou a herdada vira pergunta
+  const herdado = /^\d+$/.test(String(a.idHerdado ?? "").trim()) ? String(a.idHerdado).trim() : "";
+  if (futuras.length === 1) {
+    // a conversa vinha falando de OUTRA consulta (número herdado diferente da única de pé):
+    // pergunta, dizendo qual, em vez de cancelar a que sobrou
+    if (herdado && herdado !== futuras[0].id) return { acao: "perguntar", consulta: futuras[0], por: "herdada" };
+    return { acao: "cancelar", consulta: futuras[0], por: "unica" };
+  }
+  const cHerdada = herdado ? futuras.find((c) => c.id === herdado) : undefined;
+  if (cHerdada) return { acao: "perguntar", consulta: cHerdada, por: "herdada" };
+  return listar(futuras);
+}
+
+/**
+ * A consulta com ESTE número entre as que o Amigo devolveu para o paciente (não cancelada). É o
+ * registro cru do Amigo: quem usa lê dele a data, a hora, o médico e o status de verdade — o
+ * texto da resposta sai daqui, não do que estava na conversa (14/12: "Mantém o horário" confirmou
+ * a consulta de 15/12 e a resposta disse "confirmado para 17/12").
+ */
+export function consultaDoNumero(atts: unknown, numero: unknown): Record<string, unknown> | null {
+  const id = String(numero ?? "").trim();
+  if (!/^\d+$/.test(id)) return null;
+  for (const bruto of Array.isArray(atts) ? atts : []) {
+    if (!bruto || typeof bruto !== "object") continue;
+    const a = bruto as Record<string, unknown>;
+    if (String(a.id ?? "").trim() !== id) continue;
+    const status = String(a.status ?? "").toLowerCase();
+    if (["cancelled", "canceled", "cancelado", "cancelada"].includes(status) || a.canceled === true || a.canceled === "true") return null;
+    return a;
+  }
+  return null;
+}
+
+/** "Pronto, sua consulta de amanhã (04/12) às 10:20 com o(a) Fulano foi cancelada." — sai literal. */
+export function textoConsultaCancelada(c: ConsultaMarcada, hojeISO: string): string {
+  const dia = c.inicio.slice(0, 10);
+  const nomes = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
+  const quando = dia === hojeISO ? "hoje" : dia === somaDias(hojeISO, 1) ? "amanhã" : nomes[diaDaSemanaISO(dia)];
+  return `Pronto, sua consulta de ${quando} (${_ddmmDaConsulta(c)}) às ${c.inicio.slice(11, 16)}${c.medico ? ` com o(a) ${c.medico}` : ""} foi cancelada. ` +
+    "Se quiser marcar para outro dia, é só escrever aqui. 😊";
+}
+
+/** O médico citado no texto de um cancelamento concluído (os dois formatos que a Julia escreve). */
+export function medicoDaConsultaCancelada(texto: unknown): string {
+  const t = String(texto ?? "");
+  const m = /\bcom o\(a\) (.+?) foi cancelada/i.exec(t) || /A consulta com (.+?) foi cancelada/i.exec(t);
+  return m ? m[1].trim() : "";
+}
+
+/**
+ * REMARCAR LOGO DEPOIS DE CANCELAR vira marcação nova — mas sem a data e a hora da consulta que
+ * acabou de ser cancelada (06/12, Fabi: "Reagendar" remarcou o mesmo 09/12 14h20 sem perguntar).
+ * Só fica o dia ou a hora que o paciente escreveu NESTA mensagem.
+ */
+export function semDataHerdadaDepoisDeCancelar(
+  mensagem: unknown,
+  atual: { date?: unknown; time?: unknown },
+  hojeISO: string,
+): { date: string; time: string } {
+  const disseDia = datasCitadas(mensagem, hojeISO).length > 0;
+  const disseHora = !!horaDoTexto(mensagem);
+  return { date: disseDia ? String(atual.date ?? "") : "", time: disseHora ? String(atual.time ?? "") : "" };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

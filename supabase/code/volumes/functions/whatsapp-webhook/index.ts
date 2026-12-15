@@ -79,6 +79,17 @@ import {
   slotJaPassou,
   podeCancelarSemPerguntar,
   textoPerguntaCancelar,
+  consultasFuturas,
+  datasCitadas,
+  qualConsultaCancelar,
+  textoListaParaCancelar,
+  LISTA_CANCELAR_MARCA,
+  PERGUNTA_CANCELAR_MARCA,
+  marcouHaPoucoNaConversa,
+  textoConsultaCancelada,
+  medicoDaConsultaCancelada,
+  semDataHerdadaDepoisDeCancelar,
+  consultaDoNumero,
   pedidoDeNovaMarcacao,
   filtrarPeloPeriodo,
   textoSemHorarioNoPeriodo,
@@ -7042,7 +7053,7 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
         }
 
         let attId = entities.attendance_id;
-        // a consulta que o lookup escolheu — dá data, hora e médico à pergunta de antes do PUT
+        // a consulta escolhida — dá data, hora e médico à pergunta de antes do PUT e ao texto de depois
         let _attEscolhido: Record<string, unknown> | null = null;
         // Validate attendance_id is numeric
         if (attId && !/^\d+$/.test(attId)) {
@@ -7054,101 +7065,162 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
         // resposta de depois dizem a data, a hora e o médico dela.
         const _daConfirmacaoC = (entities as any).consulta_da_confirmacao as
           { linha?: string; data?: string; hora?: string; inicio?: string; medico?: string } | null;
-        if (attId && _daConfirmacaoC?.inicio) {
+        const _hojeC = getTodayISO_SP();
+        const _ultimaDaJuliaC = String(
+          [...(recentMessages || [])].reverse().find((m: any) => m?.role === "assistant")?.content || "",
+        );
+
+        // QUAL CONSULTA (14/12, etapa 1 da avaliação do mês — ver qualConsultaCancelar em
+        // helpers.ts). O número que chega em entities.attendance_id é HERDADO da conversa pelo
+        // classificador: sozinho, não decide. Só segue direto quando a consulta vem da linha da
+        // MENSAGEM DE CONFIRMAÇÃO a que o paciente responde e ele não citou outro dia. Fora
+        // disso, quem decide é a lista de consultas de pé lida do Amigo, cruzada com o que o
+        // paciente escreveu (dia, número da lista, "sim" à pergunta que nomeou a consulta).
+        const _datasDitasC = datasCitadas(currentMessageText, _hojeC).filter((d) => d >= _hojeC);
+        const _viaConfirmacaoC = !!(attId && _daConfirmacaoC?.inicio) &&
+          !_ultimaDaJuliaC.includes(LISTA_CANCELAR_MARCA) &&
+          (_datasDitasC.length === 0 || _datasDitasC.includes(String(_daConfirmacaoC?.inicio || "").slice(0, 10)));
+        if (_viaConfirmacaoC) {
           _attEscolhido = { id: attId, start_date: _daConfirmacaoC.inicio, user: { name: _daConfirmacaoC.medico || "" } };
+        }
+
+        // O QUE ESTA CONVERSA JÁ CANCELOU (24 h). Um cancelamento concluído "gasta" o pedido:
+        // o "Por favor" que chega 2 s depois, ou um segundo "Cancelar", não pode cair na OUTRA
+        // consulta do paciente (com a lista de consultas decidindo, a consulta cancelada some da
+        // lista e a que sobrou viraria "a única").
+        let _jaCancelouC: any[] = [];
+        {
+          const _convJ = conversationIdParam || (globalThis as any).__currentConversationId || null;
+          if (_convJ && supabaseClient) {
+            try {
+              const { data: _linhasJ } = await supabaseClient
+                .from("webhook_messages")
+                .select("ai_intent, action_status, ai_entities, created_at")
+                .eq("conversation_id", _convJ)
+                .eq("direction", "incoming")
+                .eq("ai_intent", "cancelar")
+                .eq("action_status", "success")
+                .gte("created_at", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+                .order("created_at", { ascending: false })
+                .limit(10);
+              _jaCancelouC = _linhasJ || [];
+            } catch (_e) { /* non-blocking: sem a leitura, valem as outras travas */ }
+          }
         }
 
         // 15/10 (Matias): o CPF não tem cadastro — não é "não achei consulta futura"
         let _cpfSemCadastroCanc = false;
-        if (!attId && entities.cpf) {
-          const cleanCpf = entities.cpf.replace(/\D/g, "");
-          const patResult = await tryFetch(
-            `patients/exists?cpf=${cleanCpf}&company_id=${companyId}`,
-            amigoToken,
-            "GET",
-            undefined,
-            true,
-          );
-          const patData = normalizeApiResponse(patResult) as Record<string, unknown>;
-          _cpfSemCadastroCanc = patResult.status === 404 || !(patData && (patData.id || patData.patient_id));
-          // Tema 3: gate inverso (status<400) fazia 502 PULAR o lookup e cair em
-          // "agendamento nao encontrado". Trata queda transitoria explicitamente.
-          if (isAuthApiFailure(patResult.status)) {
-            return { status: "transient_error", response: AMIGO_AUTH_MESSAGE, bypassAiRewrite: true, error: amigoAuthAlert(patResult.status, "cancelar/confirmar") };
+        if (!_viaConfirmacaoC) {
+          const _idHerdadoC = attId || "";
+          attId = "";
+          // O número herdado é de uma consulta que ESTA conversa já cancelou e o paciente não
+          // apontou outra (dia, lista, pergunta): já está cancelada — sem PUT, sem equipe (18/11).
+          if (_idHerdadoC && jaCanceladaNaConversa(_idHerdadoC, _jaCancelouC) && _datasDitasC.length === 0 &&
+            !_ultimaDaJuliaC.includes(LISTA_CANCELAR_MARCA) && !_ultimaDaJuliaC.includes(PERGUNTA_CANCELAR_MARCA)) {
+            console.log(`[Webhook] cancelar - número herdado ${_idHerdadoC} já cancelado nesta conversa (24 h) — sem PUT, sem equipe`);
+            return { status: "success", response: TEXTO_CONSULTA_JA_CANCELADA, bypassAiRewrite: true } as any;
           }
-          if (isTransientApiFailure(patResult.status)) {
-            return { status: "transient_error", response: TRANSIENT_API_MESSAGE, bypassAiRewrite: true, error: `Amigo transient ${patResult.status} (cancelar/confirmar) [${amigoFailReason(patResult.data)}]` };
+          // De quem são as consultas: o CPF dito; sem ele, o paciente da consulta herdada.
+          let _pacienteC = "";
+          if (entities.cpf) {
+            const cleanCpf = entities.cpf.replace(/\D/g, "");
+            const patResult = await tryFetch(
+              `patients/exists?cpf=${cleanCpf}&company_id=${companyId}`,
+              amigoToken,
+              "GET",
+              undefined,
+              true,
+            );
+            const patData = normalizeApiResponse(patResult) as Record<string, unknown>;
+            _cpfSemCadastroCanc = patResult.status === 404 || !(patData && (patData.id || patData.patient_id));
+            // Tema 3: gate inverso (status<400) fazia 502 PULAR o lookup e cair em
+            // "agendamento nao encontrado". Trata queda transitoria explicitamente.
+            if (isAuthApiFailure(patResult.status)) {
+              return { status: "transient_error", response: AMIGO_AUTH_MESSAGE, bypassAiRewrite: true, error: amigoAuthAlert(patResult.status, "cancelar/confirmar") };
+            }
+            if (isTransientApiFailure(patResult.status)) {
+              return { status: "transient_error", response: TRANSIENT_API_MESSAGE, bypassAiRewrite: true, error: `Amigo transient ${patResult.status} (cancelar/confirmar) [${amigoFailReason(patResult.data)}]` };
+            }
+            if (patData && patResult.status < 400) _pacienteC = String(patData.id || patData.patient_id || "");
           }
-          if (patData && patResult.status < 400) {
-            const patientId = patData.id || patData.patient_id;
-            if (patientId) {
-              const attResult = await tryFetch(`attendances/${patientId}?company_id=${companyId}`, amigoToken);
-              const atts = normalizeApiResponse(attResult) as Array<Record<string, unknown>>;
-              console.log("[Webhook] cancelar - Raw attendances count: " + (Array.isArray(atts) ? atts.length : 0));
-              if (Array.isArray(atts) && atts.length > 0) {
-                // Log ALL attendances for debug
-                const allDates = atts.map((a) => ({
-                  id: a.id,
-                  start_date: a.start_date || a.date,
-                  canceled: a.canceled,
-                  doctor: (a.user as any)?.name || a.doctor_name || a.user_name,
-                }));
-                console.log("[Webhook] cancelar - All attendances: " + JSON.stringify(allDates).substring(0, 1000));
-
-                const todayStr = getTodayISO_SP();
-                const afterDateFilter = atts
-                  .filter((a) => {
-                    const status = String(a.status || "").toLowerCase();
-                    const canceled = a.canceled;
-                    if (status === "cancelled" || status === "cancelado" || canceled === true || canceled === "true")
-                      return false;
-                    const startDate = String(a.start_date || a.date || "");
-                    const dateOnly = startDate.split(" ")[0].split("T")[0];
-                    if (dateOnly && dateOnly < todayStr) return false;
-                    return true;
-                  })
-                  .sort((a, b) => {
-                    const da = new Date((a.start_date || a.date) as string).getTime();
-                    const db = new Date((b.start_date || b.date) as string).getTime();
-                    return da - db;
-                  });
-                console.log("[Webhook] cancelar - After date filter: " + afterDateFilter.length);
-
-                let upcoming = afterDateFilter;
-                if (entities.doctor_name && afterDateFilter.length > 0) {
-                  const afterDoctorFilter = afterDateFilter.filter((a) => {
-                    const userObj = a.user as Record<string, unknown> | undefined;
-                    const docName = ((a.doctor_name || a.user_name || userObj?.name || "") as string).toLowerCase();
-                    return docName.includes(entities.doctor_name.toLowerCase());
-                  });
-                  console.log("[Webhook] cancelar - After doctor filter: " + afterDoctorFilter.length);
-                  upcoming = afterDoctorFilter.length > 0 ? afterDoctorFilter : afterDateFilter;
-                }
-
-                console.log("[Webhook] cancelar - Final upcoming: " + upcoming.length);
-                if (upcoming.length === 1) {
-                  attId = String(upcoming[0].id);
-                  _attEscolhido = upcoming[0];
-                  console.log("[Webhook] cancelar - Single match, selected attendance ID: " + attId);
-                } else if (upcoming.length > 1) {
-                  // Multiple candidates — list and ask which one. Auto-selecting [0]
-                  // had the patient losing the wrong appointment.
-                  const lines = upcoming.slice(0, 5).map((a, idx) => {
-                    const userObj = a.user as Record<string, unknown> | undefined;
-                    const docName = (a.doctor_name || a.user_name || userObj?.name || "médico") as string;
-                    const rawDate = String(a.start_date || a.date || "");
-                    const niceDate = rawDate ? formatDateLabel(rawDate.slice(0, 10)) : rawDate;
-                    const niceTime = rawDate.includes("T") ? rawDate.slice(11, 16) : "";
-                    return `${idx + 1}. ${niceDate}${niceTime ? ` às ${niceTime}` : ""} com ${docName} (id ${a.id})`;
-                  });
-                  const fullMsg = `Encontrei mais de um agendamento futuro. Qual você quer cancelar?\n\n${lines.join("\n")}\n\nResponda com o número ou o id.`;
-                  return {
-                    status: "needs_info",
-                    response: fullMsg,
-                    error: fullMsg,
-                    verifiedSchedule: true,
-                  } as any;
-                }
+          if (!_pacienteC && /^\d+$/.test(String((entities as any).patient_id_da_consulta || ""))) {
+            _pacienteC = String((entities as any).patient_id_da_consulta);
+          }
+          if (!_pacienteC && _idHerdadoC && supabaseClient) {
+            try {
+              const { data: _ciC } = await supabaseClient
+                .from("confirmacao_insistencia")
+                .select("patient_id")
+                .eq("attendance_id", Number(_idHerdadoC))
+                .gt("patient_id", 0)
+                .order("created_at", { ascending: false })
+                .limit(1);
+              if (_ciC?.[0]?.patient_id) _pacienteC = String(_ciC[0].patient_id);
+            } catch (_e) { /* sem paciente conhecido: pede o CPF, abaixo */ }
+          }
+          if (_pacienteC) _cpfSemCadastroCanc = false;
+          // Número herdado sem dono conhecido e sem CPF: não há como saber de que consulta se
+          // trata — pede o CPF em vez de mandar o PUT no escuro.
+          if (!_pacienteC && !entities.cpf) {
+            console.log(`[Webhook] cancelar - número herdado (${_idHerdadoC}) sem paciente conhecido — pedindo o CPF`);
+            return {
+              status: "needs_info",
+              response: "",
+              error: "Para cancelar, preciso do seu CPF. Por favor, informe.",
+            };
+          }
+          if (_pacienteC) {
+            const _attResC = await tryFetch(`attendances/${_pacienteC}?company_id=${companyId}`, amigoToken);
+            // erro do Amigo na lista de consultas não é "não encontrei consulta"
+            if (isAuthApiFailure(_attResC.status)) {
+              return { status: "transient_error", response: AMIGO_AUTH_MESSAGE, bypassAiRewrite: true, error: amigoAuthAlert(_attResC.status, "cancelar/consultas") };
+            }
+            if (isTransientApiFailure(_attResC.status)) {
+              return { status: "transient_error", response: TRANSIENT_API_MESSAGE, bypassAiRewrite: true, error: `Amigo transient ${_attResC.status} (cancelar/consultas) [${amigoFailReason(_attResC.data)}]` };
+            }
+            const _futurasC = consultasFuturas(normalizeApiResponse(_attResC), _hojeC);
+            const _decC = qualConsultaCancelar({
+              futuras: _futurasC,
+              mensagem: currentMessageText,
+              ultimaDaJulia: _ultimaDaJuliaC,
+              idHerdado: _idHerdadoC,
+              hojeISO: _hojeC,
+            });
+            console.log(
+              `[Webhook] cancelar - ${_futurasC.length} consulta(s) de pé; herdado=${_idHerdadoC || "-"}; decisão=${_decC.acao}` +
+                (_decC.acao === "cancelar" || _decC.acao === "perguntar" ? ` (${_decC.por}) consulta=${_decC.consulta.id} ${_decC.consulta.inicio}` : ""),
+            );
+            if (_decC.acao === "listar") {
+              // Mais de uma candidata: lista numerada, literal. A resposta é lida no próximo
+              // turno contra ESTE texto (escolhaNaListaDeCancelar), sem depender do modelo.
+              const _listaC = textoListaParaCancelar(_decC.consultas, _hojeC);
+              return {
+                status: "needs_info",
+                response: _listaC,
+                error: _listaC,
+                bypassAiRewrite: true,
+                verifiedSchedule: true,
+              } as any;
+            }
+            if (_decC.acao === "cancelar" || _decC.acao === "perguntar") {
+              attId = _decC.consulta.id;
+              _attEscolhido = { id: attId, start_date: _decC.consulta.inicio, user: { name: _decC.consulta.medico } };
+              if (_decC.acao === "perguntar") {
+                // A consulta não ficou identificada pelo que o paciente escreveu: pergunta,
+                // dizendo qual. O "sim" volta pela regra da pergunta, para ESTA consulta.
+                const _perguntaQualC = textoPerguntaCancelar({
+                  dataISO: _decC.consulta.inicio.slice(0, 10),
+                  hora: _decC.consulta.inicio.slice(11, 16),
+                  medico: _decC.consulta.medico,
+                  hojeISO: _hojeC,
+                });
+                return {
+                  status: "needs_info",
+                  response: _perguntaQualC,
+                  error: _perguntaQualC,
+                  bypassAiRewrite: true,
+                  schedulingContext: { attendance_id: String(attId) },
+                } as any;
               }
             }
           }
@@ -7207,11 +7279,49 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
           const _doPaciente = falasDoPaciente(recentMessages);
           const _ultimaDaJulia =
             [...(recentMessages || [])].reverse().find((m: any) => m?.role === "assistant")?.content || "";
+          // "Cancelar" solto minutos depois de marcar (06/12, Fabi) passa pela pergunta
+          let _marcouHaPoucoC = false;
+          {
+            const _convM = conversationIdParam || (globalThis as any).__currentConversationId || null;
+            if (_convM && supabaseClient) {
+              try {
+                const { data: _recentesM } = await supabaseClient
+                  .from("webhook_messages")
+                  .select("ai_entities, message_text, created_at")
+                  .eq("conversation_id", _convM)
+                  .eq("direction", "incoming")
+                  .gte("created_at", new Date(Date.now() - 30 * 60 * 1000).toISOString())
+                  .order("created_at", { ascending: false })
+                  .limit(30);
+                _marcouHaPoucoC = marcouHaPoucoNaConversa(_recentesM || [], Date.now());
+              } catch (_e) { /* non-blocking: sem a leitura, vale a regra de sempre */ }
+            }
+          }
+          // Depois de um cancelamento concluído nesta conversa, o pedido antigo está gasto: só
+          // contam as falas que vieram DEPOIS dele ("Preciso cancelar a do meu marido também" e
+          // o CPF em seguida, 03/11), e a palavra solta passa pela pergunta.
+          const _pedidoGastoC = _jaCancelouC.length > 0;
+          let _falasDepoisDoCancelC: string[] = [];
+          if (_pedidoGastoC) {
+            const _convG = conversationIdParam || (globalThis as any).__currentConversationId || null;
+            try {
+              const { data: _depoisG } = await supabaseClient
+                .from("webhook_messages")
+                .select("message_text, created_at")
+                .eq("conversation_id", _convG)
+                .eq("direction", "incoming")
+                .gt("created_at", _jaCancelouC[0].created_at)
+                .order("created_at", { ascending: true })
+                .limit(20);
+              _falasDepoisDoCancelC = (_depoisG || []).map((l: any) => String(l.message_text || ""));
+            } catch (_e) { /* non-blocking: sem a leitura, nenhuma fala anterior conta */ }
+          }
           if (
             !podeCancelarSemPerguntar({
               atual: currentMessageText,
-              anterioresDoPaciente: _doPaciente,
+              anterioresDoPaciente: _pedidoGastoC ? _falasDepoisDoCancelC : _doPaciente,
               ultimaDaJulia: _ultimaDaJulia,
+              marcouHaPouco: _marcouHaPoucoC || _pedidoGastoC,
             })
           ) {
             const _quandoBruto = String(_attEscolhido?.start_date || _attEscolhido?.date || "");
@@ -7294,6 +7404,23 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
               bypassAiRewrite: true,
             } as any;
           }
+          // A RESPOSTA DIZ QUAL CONSULTA FOI CANCELADA (14/12, etapa 1): dia, hora e médico da
+          // consulta do PUT, em texto pronto. "Agendamento N cancelado com sucesso" era reescrito
+          // pelo modelo com a data e a hora da conversa (25/11 "marcada para amanhã", era a de
+          // hoje; 03/12 "às 8h40", era 10h20). O número cancelado fica gravado na mensagem.
+          const _iniCanc = String(_attEscolhido?.start_date || _attEscolhido?.date || "").replace(" ", "T").slice(0, 16);
+          if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(_iniCanc)) {
+            const _uCanc = _attEscolhido?.user as Record<string, unknown> | undefined;
+            return {
+              status: "success",
+              response: textoConsultaCancelada(
+                { id: String(attId), inicio: _iniCanc, medico: String(_attEscolhido?.doctor_name || _attEscolhido?.user_name || _uCanc?.name || "") },
+                getTodayISO_SP(),
+              ),
+              bypassAiRewrite: true,
+              entities: { ...entities, attendance_id: String(attId), cancelled: true },
+            } as any;
+          }
           return { status: "success", response: `Agendamento ${attId} cancelado com sucesso` };
         }
         // Texto pronto (02/10, Alyne: "tivemos uma instabilidade" duas vezes seguidas).
@@ -7340,6 +7467,45 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
           if (_daConfirmacao?.inicio) selectedAtt = { id: attId, start_date: _daConfirmacao.inicio, user: { name: _daConfirmacao.medico || "" } };
         }
 
+
+        // NÚMERO HERDADO: A RESPOSTA SAI DA CONSULTA DE VERDADE (14/12, etapa 1). Com o número
+        // vindo da conversa e sem a consulta lida, o texto "Agendamento N confirmado" era
+        // reescrito pelo modelo com a data da conversa: 14/12 "Mantém o horário" confirmou a
+        // consulta de 15/12 e a resposta disse "confirmado para 17/12". Aqui a consulta daquele
+        // número é lida do Amigo (paciente pela linha da confirmação, senão pelo CPF) e o texto
+        // pronto sai dela. Só leitura: não muda QUAL consulta é confirmada; se a leitura falhar,
+        // segue como antes.
+        if (attId && !selectedAtt) {
+          try {
+            let _pacConf = confirmPatientId || "";
+            if (!_pacConf && supabaseClient) {
+              const { data: _ciConf } = await supabaseClient
+                .from("confirmacao_insistencia")
+                .select("patient_id")
+                .eq("attendance_id", Number(attId))
+                .gt("patient_id", 0)
+                .order("created_at", { ascending: false })
+                .limit(1);
+              if (_ciConf?.[0]?.patient_id) _pacConf = String(_ciConf[0].patient_id);
+            }
+            if (!_pacConf && entities.cpf) {
+              const _pr = await tryFetch(`patients/exists?cpf=${entities.cpf.replace(/\D/g, "")}&company_id=${companyId}`, amigoToken, "GET", undefined, true);
+              const _pd = normalizeApiResponse(_pr) as Record<string, unknown>;
+              if (_pd && _pr.status < 400 && (_pd.id || _pd.patient_id)) _pacConf = String(_pd.id || _pd.patient_id);
+            }
+            if (_pacConf) {
+              const _ar = await tryFetch(`attendances/${_pacConf}?company_id=${companyId}`, amigoToken);
+              const _doNumero = consultaDoNumero(normalizeApiResponse(_ar), attId);
+              if (_doNumero) {
+                selectedAtt = _doNumero;
+                if (!confirmPatientId) confirmPatientId = _pacConf;
+                console.log(`[Webhook] confirmar - número herdado ${attId} é a consulta de ${String(_doNumero.start_date || _doNumero.date || "").slice(0, 16)}`);
+              }
+            }
+          } catch (_e) {
+            console.log(`[Webhook] confirmar - leitura da consulta do número herdado falhou (non-blocking): ${(_e as Error).message}`);
+          }
+        }
 
         if (!attId && entities.cpf) {
           const cleanCpf = entities.cpf.replace(/\D/g, "");
@@ -17596,9 +17762,15 @@ Deno.serve(async (req) => {
             .limit(1);
           if (_canc && _canc.length > 0) {
             classification.intent = "agendar";
-            const _mC = /A consulta com (.+?) foi cancelada/i.exec(String(_canc[0].message_text || ""));
-            if (_mC && !classification.doctor_name) classification.doctor_name = _mC[1].trim();
-            console.log(`[Webhook] remarcar logo depois de cancelar — seguindo como nova marcação${_mC ? ` com ${_mC[1].trim()}` : ""}`);
+            const _medC = medicoDaConsultaCancelada(_canc[0].message_text);
+            if (_medC && !classification.doctor_name) classification.doctor_name = _medC;
+            // SEM A DATA E A HORA DA CONSULTA QUE MORREU (14/12, etapa 1; 06/12, Fabi: "Reagendar"
+            // remarcou o mesmo 09/12 14h20 sem perguntar — a data e a hora vinham do classificador,
+            // que as leu do histórico). Só vale o dia ou a hora escritos NESTA mensagem.
+            const _semHerdadaC = semDataHerdadaDepoisDeCancelar(finalMessage, { date: classification.date, time: classification.time }, getTodayISO_SP());
+            classification.date = _semHerdadaC.date;
+            classification.time = _semHerdadaC.time;
+            console.log(`[Webhook] remarcar logo depois de cancelar — seguindo como nova marcação${_medC ? ` com ${_medC}` : ""} (data="${_semHerdadaC.date}" hora="${_semHerdadaC.time}")`);
           }
         } catch { /* non-blocking */ }
       }
