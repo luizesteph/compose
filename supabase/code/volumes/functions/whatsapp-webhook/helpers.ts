@@ -517,6 +517,17 @@ const URGENCIA_JA_ATENDIDA_RE =
 const NAO_VAI_POR_COMPROMISSO_RE =
   /\bn[aã]o\s+(?:consigo|posso)\s+ir\b[^.?!\n]{0,40}\bcompromisso\b/iu;
 
+// "NÃO CONSIGO IR" SEM DOR É AGENDA (15/12, Letícia 14/12: respondeu ao lembrete "só conseguiria ir
+// se fosse atendimento online… infelizmente não consigo ir" e ouviu "procure um pronto-socorro"; a
+// consulta ficou de pé). Em 60 dias, 8 mensagens disparavam por "não consigo/posso ir": 7 de agenda
+// ("na quarta não consigo ir", "moro no interior, não consigo ir para São Paulo") e 1 com "muita
+// dor", que segue urgência. Sai só o trecho; dor na frase, "ir ao banheiro" e os outros padrões
+// (travou, torci, alagado, outro "não consigo andar", "não aguento") seguem disparando.
+const NAO_CONSIGO_IR_RE =
+  /\bn[aã]o\s+(?:consigo|posso)\s+ir\b(?![\s,]+(?:a[os]?|no|na|pro|pra|para\s+o)\s+banheiro)/giu;
+// o corpo dito sem palavra de dor ("estou travada", "caí", "de muleta") mantém a urgência
+const CORPO_SEM_DOR_RE = /(?<![\p{L}])(travad\p{L}*|travaram|ca[ií]|queda|tombo|muletas?|mancando)(?![\p{L}])/iu;
+
 function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   if (!p.test(t)) return false;
   if (PEDE_CANCELAR_URG_RE.test(t) && MELHOROU_URG_RE.test(t) && !PIOROU_URG_RE.test(t)) return false;
@@ -531,6 +542,10 @@ function padraoDeUrgenciaDispara(p: RegExp, i: number, t: string): boolean {
   // nos outros padrões. Em 60 dias, 2 mensagens assim: esta, e uma com "muita dor" (fica).
   if (i === 1 && PEDE_REMARCAR_URG_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
   if (NAO_VAI_POR_COMPROMISSO_RE.test(t) && !_DOR_NA_FRASE_RE.test(t) && !p.test(t.replace(NAO_VAI_POR_COMPROMISSO_RE, " "))) return false;
+  {
+    const semIr = t.replace(NAO_CONSIGO_IR_RE, " ");
+    if (semIr !== t && !_DOR_NA_FRASE_RE.test(t) && !CORPO_SEM_DOR_RE.test(t) && !p.test(semIr)) return false;
+  }
   // i === 0 é o padrão da palavra "urgente/urgência/emergência"
   if (i === 0 && URGENCIA_NEGADA_RE.test(t)) return false;
   if (i === 0 && EMERGENCIA_DO_TRABALHO_RE.test(t) && !_DOR_NA_FRASE_RE.test(t)) return false;
@@ -1882,12 +1897,16 @@ export function textoMesmaLista(nomeDoMedico: string, pediuMaisCedo: boolean): s
 // A saída é normalizar e ir COMENDO token de saudação enquanto houver. Se no fim
 // não sobrou nada, era saudação. Se sobrou qualquer coisa ("Oi, quero agendar"),
 // não era — e vai para o LLM como sempre.
+// "Ótimo!" sozinho não é cumprimento (15/12, Mariana Fiore 14/12: "Ótimo!" no meio da marcação
+// ouviu "Oi de novo! Em que posso te ajudar?"). Este token só vale junto de outro: "Bem e vc?"
+// segue cumprimento. Em 60 dias mudam 17 mensagens: "Ótimo" (15), "Bem?" e "Tudo".
+const _SO_RESPOSTA_DE_SAUDACAO = /^(bem|otimo|otima|tudo)\b/;
 const _TOKENS_DE_SAUDACAO: RegExp[] = [
   /^(bom\s+dia|boa\s+tarde|boa\s+noite|boa\s+madrugada|otima\s+tarde|otimo\s+dia)\b/,
   /^(ola+|oi+e*|oie+|oe+|opa+|hey+|hi+|hello+|e\s*ai+|fala+|salve+)\b/,
   /^(tudo\s+(bem|bom|certo|otimo|joia)|td\s+(bem|bom)|como\s+vai|como\s+esta)\b/,
   /^(voltei|estou\s+de\s+volta|de\s+novo|novamente|outra\s+vez)\b/,
-  /^(bem|otimo|otima|tudo)\b/,           // "Bem e vc?", "Tudo?"
+  _SO_RESPOSTA_DE_SAUDACAO,               // "Bem e vc?", "Tudo?"
   /^(e\s+(vc|voce|voces|ai))\b/,          // "e vc?"
   /^(com\s+voce|contigo|por\s+ai)\b/,     // "...e com você?"
   /^(dr|dra|doutor|doutora|equipe|pessoal|gente)\b/, // vocativo: "Oi equipe"
@@ -1910,6 +1929,7 @@ export function ehSaudacaoPura(texto: unknown): boolean {
   if (t.length > 60) return false; // saudação de verdade é curta
 
   let mudou = true;
+  let cumprimento = false;
   while (mudou && t) {
     mudou = false;
     for (const re of _TOKENS_DE_SAUDACAO) {
@@ -1917,11 +1937,12 @@ export function ehSaudacaoPura(texto: unknown): boolean {
       if (m) {
         t = t.slice(m[0].length).trim();
         mudou = true;
+        if (re !== _SO_RESPOSTA_DE_SAUDACAO) cumprimento = true;
         break;
       }
     }
   }
-  return t.length === 0;
+  return t.length === 0 && cumprimento;
 }
 
 // ============================================================================
@@ -5217,6 +5238,10 @@ const _VENDA_RE = [
   /\bdr\.?\s*\(a\)/i, /\bcaso\s+n[ãa]o\s+deseje\s+mais\s+receber\s+mensagens\b/i,
   /\bcongresso\b[\s\S]{0,40}\bcremesp\b|\bcremesp\b[\s\S]{0,60}\bcongresso\b/i,
   /\bvagas\s+(s[ãa]o\s+limitadas|est[ãa]o\s+(se\s+esgotando|acabando))/i,
+  // 15/12 (relatório de 14/12: tirzepatida da Exacta virou "dúvida clínica" na fila; evento de
+  // fisioterapia "no seu espaço" da Dicas de Carvalho virou fisioterapia)
+  /\batendemos\s+consult[óo]rios\b/i, /\bvi\s+que\s+(?:a|o)\s+(?:dra?|doutora?)\.?\s+trabalha\b/i,
+  /\bno\s+seu\s+espa[çc]o\b/i, /\bpara\s+os\s+seus\s+clientes\b/i,
 ];
 export function propostaComercial(texto: unknown): boolean {
   const t = String(texto ?? "");
