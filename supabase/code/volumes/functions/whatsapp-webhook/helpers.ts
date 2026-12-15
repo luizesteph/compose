@@ -2702,6 +2702,18 @@ const _RESSALVA_NO_SIM_RE = new RegExp(
 );
 function _eSimAoCancelar(t: string): boolean {
   if (/^n(?:ao|a)\b/.test(t)) return false;
+  // ("sim, depois eu remarco" continua fechando — decisão da rodada 3; "sim, quero remarcar" já não fechava)
+  // rodada 9: o "sim" que pede ou responde OUTRA coisa ("quero falar com atendente", "pode marcar",
+  // "pode me enviar o endereço", "ok seguimos na quarta", "pode ser amanhã às 14h" — reais, 60 dias)
+  // (mensagem com o verbo de cancelar em forma de pedido não chega aqui: o portão decide antes)
+  if (/\b(?:marcar|marca|marque|marcacao|marcad[oa]|marquei|agend\w+|atendente|equipe|humano|endereco|localizacao|valor|preco|seguimos|selecione|menu|opcao|envi\w+|mandei|lancar)\b/.test(t)) return false;
+  if (/^\s*(?:ok\W+)?pode(?:\s+ser)?\b[^.!?]*?(?:\d|\b(?:segunda|terca|quarta|quinta|sexta|sabado|domingo|amanha|semana|qualquer\s+dia)\b)/.test(t)) return false;
+  // "sim vou", "ok vou", "sim, vou na consulta", "isso mesmo, vou" ("sim, não vou" e "sim, vou viajar" fecham)
+  if (/(?<!\bnao\s)\bvou\s*(?:[.!,]|$|sim\b|na\b|no\b|ir\b|comparecer\b|estar\s+(?:la|ai)\b)/.test(t)) return false;
+  // "sim, quero a consulta", "sim preciso da consulta"; "sim, mas só se…", "ok, mas antes…"; "sim kkk mentira";
+  // sim a outra pergunta ("sim sou eu", "sim, recebi", "ok entendi", "sim, pode me ligar")
+  if (/\b(?:quero|preciso|necessito)\s+(?:muito\s+)?(?:d?a|d?essa)\s+consulta\b|\bmas\s+(?:so\s+se|antes|primeiro)\b|\b(?:mentira|brincadeira|zoeira|to\s+brincando)\b/.test(t)) return false;
+  if (/\b(?:sou\s+eu|e\s+minha|recebi|vi\s+a\s+mensagem|entendi|me\s+lig\w+)\b/.test(t)) return false;
   // rodada 8: "sim vou. tinha pensado em cancelar mas deu certo", "sim… aliás não, mantém"
   if (_VAI_E_CITA_CANCELAR_RE.test(t) || _RETRATACAO_DEPOIS_RE.test(t)) return false;
   if (_RESSALVA_NO_SIM_RE.test(t)) return false;
