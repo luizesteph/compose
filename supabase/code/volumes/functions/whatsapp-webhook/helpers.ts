@@ -2735,8 +2735,31 @@ const _MARCA_DE_PEDIDO_RE =
 // pergunta vem depois da vírgula ("preciso cancelar, tudo bem?")
 const _MARCA_DE_NECESSIDADE_RE = /\b(?:preciso|precisava|necessito|tenho\s+q(?:ue)?|terei\s+q(?:ue)?|vou\s+(?:ter\s+q(?:ue)?|precisar))\b/;
 
+// O QUE SE CANCELA TEM DE SER A CONSULTA (rodada 6, 15/12). "cancela os lembretes", "confirmo,
+// cancela os próximos avisos", "cancela essas mensagens" cancelavam a consulta. Depois do verbo,
+// artigo/possessivo + palavra: a palavra tem de ser a consulta (ou algo que a designa); o resto —
+// lembrete, aviso, mensagem, cirurgia, exame, o que for — não cancela na hora.
+const _OBJETO_DA_CONSULTA = new Set([
+  "sessao", "sessoes", "horario", "horarios", "agendamento", "agendamentos", "atendimento", "atendimentos", "retorno", "retornos", "avaliacao",
+  "fisio", "fisioterapia", "infiltracao", "aplicacao", "procedimento", "marcacao", "agenda", "reserva", "visita", "ida", "vinda", "presenca",
+  "data", "dia", "hora", "de", "da", "do", "das", "dos", "que", "q", "mais", "com", "mesma", "mesmo", "gente", "tal", "dr", "dra", "doutor",
+  "doutora", "senhora", "sra", "tarde", "manha", "noite", "proxima", "proximo", "proximas", "proximos", "primeira", "segunda", "terca", "quarta",
+  "quinta", "sexta", "sabado", "ultima", "outra", "outras", "outro", "duas", "dois", "tudo", "todas", "todos", "partir", "principio", "tempo",
+  "minha", "meu", "nova", "antiga", "recente", "teleconsulta", "referida", "dita",
+  // o que vem depois de "essa"/"a" sem nomear outra coisa: "essa aqui", "a hoje", "essa pra mim"
+  "aqui", "ai", "la", "hoje", "hj", "amanha", "agora", "pra", "para", "por", "pfv", "pfvr", "pf", "favor", "sim", "entao", "no", "na", "em",
+  "as", "e", "ou", "ja", "tambem", "tbm", "tb", "pois", "porque", "pq", "ok", "viu", "ta", "sobre", "cedo", "entre", "ate", "so", "mesmo",
+  "semana", "mes",
+]);
+const _OBJETO_DEPOIS_DO_VERBO_RE =
+  /^\s+(?:(?:o|a|os|as|ess[ea]s?|est[ea]s?|aquel[ea]s?|meus?|minhas?|seus?|suas?|uma?|nossos?|nossas?|proxim[ao]s?|outr[ao]s?|ultim[ao]s?|primeir[ao]s?)\s+)+([a-z]+)/;
+// "queria cancelar mas não posso", "…mas já paguei": desejo frustrado, não pedido
+const _MAS_NAO_POSSO_DEPOIS_RE = /^[^.!?]{0,30}?\bmas\s+(?:eu\s+)?(?:nao\s+(?:posso|da|consigo|tem\s+como|quero)|ja\s+paguei)\b/;
+
 function _verboDePedidoValido(t: string): boolean {
   if (_NEGADORES_GERAIS_RE.test(t)) return false;
+  // o paciente CITA o texto do lembrete ("Para cancelar responda Cancelar"): não está pedindo
+  if (/\brespond[ae]\b/.test(t) && /\b(?:para|pra)\s+(?:cancelar|desmarcar)\b/.test(t)) return false;
   for (const m of t.matchAll(_VERBO_DE_PEDIDO_RE)) {
     const idx = m.index ?? 0;
     const fim = idx + m[0].length;
@@ -2756,9 +2779,20 @@ function _verboDePedidoValido(t: string): boolean {
     if (_pedidoNegado(t, idx) || _negadoDepois(t, fim)) continue;
     if (/\b(?:n|nunca)\s+(?:\w+\s+){0,2}$/.test(antes)) continue;
     if (_ANTES_DO_VERBO_RE.test(antes)) continue;
+    // rodada 6: "sem chance de cancelar", "sem cancelar"; "te falo se cancela", "se precisar
+    // cancelar eu ligo" ("se puder cancelar" continua pedido); "queria poder cancelar", "bem que eu queria"
+    if (/\bsem\s+(?:\w+\s+){0,2}$/.test(antes)) continue;
+    if (/\bse\s+(?:eu\s+)?(?:(?:precis\w+|for|vou|tiver\s+que|tenho\s+que|tiver\s+de)\s+)?$/.test(antes)) continue;
+    if (/\b(?:queria|gostaria\s+de|quem\s+me\s+dera)\s+poder\s+$|\bbem\s+q(?:ue)?\s+eu\s+queria\s+$/.test(antes)) continue;
     const depois = t.slice(fim, fim + 70);
     if (_CONDICAO_DEPOIS_RE.test(depois) || _MAS_VOU_DEPOIS_RE.test(depois)) continue;
+    if (/^[^.!?]{0,20}?\bso\s+se\b/.test(depois) || _MAS_NAO_POSSO_DEPOIS_RE.test(depois)) continue;
     if (_OUTRA_COISA_RE.test(depois)) continue;
+    // "cancela a do hugo não", "cancela essa não": a oração do pedido termina em "não"
+    if (/\bnao(?:\s+(?:k{2,}|rs+|viu|ta|hein|ne))?\s*$/.test(depois.split(/[,;.!?\n]/)[0])) continue;
+    const objeto = _OBJETO_DEPOIS_DO_VERBO_RE.exec(depois);
+    // erro de digitação na palavra da consulta ("cosulta", "horariu", "agendamneto") continua consulta
+    if (objeto && !_OBJETO_DA_CONSULTA.has(objeto[1]) && !/^(?:c[o]?n?[sc]u?l?t|horar|agend|atend|sess)/.test(objeto[1])) continue;
     return true;
   }
   return false;
@@ -3221,6 +3255,8 @@ function _designaOutraConsulta(
   if (datasCitadas(texto, hojeISO).some((d) => d >= limite && d !== dia)) return true;
   if (_POSICAO_RE.test(t)) return true;
   if (o.numerosSoltos && _NUMERO_POR_EXTENSO_RE.test(t)) return true;
+  // "cancela só uma", "cancela o restante" (rodada 6): com duas ou mais de pé, não diz qual
+  if (o.numerosSoltos && /\b(?:so|somente|apenas)\s+uma\b|\buma\s+(?:so|delas|das\s+duas)\b|\b(?:restantes?|resto)\b/.test(t)) return true;
   // números: valem o dia, o mês, o ano, a hora e o minuto DESTA consulta. CPF, telefone e data
   // completa (quem julga a data é a leitura de datas, acima) ficam de fora.
   const ok = new Set<number>();
