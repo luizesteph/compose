@@ -2702,6 +2702,8 @@ const _RESSALVA_NO_SIM_RE = new RegExp(
 );
 function _eSimAoCancelar(t: string): boolean {
   if (/^n(?:ao|a)\b/.test(t)) return false;
+  // rodada 8: "sim vou. tinha pensado em cancelar mas deu certo", "sim… aliás não, mantém"
+  if (_VAI_E_CITA_CANCELAR_RE.test(t) || _RETRATACAO_DEPOIS_RE.test(t)) return false;
   if (_RESSALVA_NO_SIM_RE.test(t)) return false;
   // "pode confirmar", "confirma", "confirmo a consulta" (rodada 5): como "confirmado", é como o
   // paciente diz que VAI. Só fecha o "confirmo" sozinho (resposta direta à pergunta) ou a frase que
@@ -2722,7 +2724,7 @@ const _VERBO_DE_PEDIDO_RE =
   /\b(?:cancela|cancelar|cancele|cancelem|cancelando|cancelamento|desmarca|desmarcar|desmarque|desmarquem|desmarcando|desmarcacao|desisto|desistir|desistindo)\b/g;
 const _NEGADORES_GERAIS_RE = /\bjamais\b|\bde\s+jeito\s+nenhum\b|\bnem\s+pensar\b|\bde\s+forma\s+alguma\b|\bde\s+maneira\s+nenhuma\b/;
 const _ANTES_DO_VERBO_RE =
-  /\b(?:ia|iria|tava|estava|pensando|pensei|penso|tentei|tentando|quase|saber\s+se|e\s+se|ver\s+se|antes\s+de|em\s+vez\s+de|ao\s+inves\s+de|nao\s+sei\s+se|sera\s+que|talvez)\s+(?:\w+\s+){0,3}$/;
+  /\b(?:ia|iria|tava|estava|pensando|pensei|penso|tentei|tentando|quase|saber\s+se|e\s+se|ver\s+se|vendo\s+se|pode\s+ser\s+que|aviso\s+(?:pra|para)|avisar\s+(?:pra|para)|pensado|pensar\s+em|provavelmente|capaz\s+(?:de|que)|quem\s+sabe|antes\s+de|em\s+vez\s+de|ao\s+inves\s+de|nao\s+sei\s+se|sera\s+que|talvez)\s+(?:\w+\s+){0,3}$/;
 const _CONDICAO_DEPOIS_RE =
   /^[^.!?]{0,40}?\bse\s+(?:eu\s+)?(?:nao\s+)?(?:chegar|conseguir|puder|der|for|precisar|melhorar|piorar|confirmar)\b/;
 const _MAS_VOU_DEPOIS_RE =
@@ -2764,8 +2766,19 @@ const _DEPOIS_DE_DE_OK = new Set(["ir", "comparecer", "novo", "vez", "vaga", "va
 // "queria cancelar mas não posso", "…mas já paguei": desejo frustrado, não pedido
 const _MAS_NAO_POSSO_DEPOIS_RE = /^[^.!?]{0,30}?\bmas\s+(?:eu\s+)?(?:nao\s+(?:posso|da|consigo|tem\s+como|quero)|ja\s+paguei)\b/;
 
+// O PACIENTE DIZ QUE VAI e cita cancelar de passagem (rodada 8): "vou sim amanhã, qualquer imprevisto
+// eu aviso pra cancelar", "tinha pensado em cancelar mas deu certo". Com a marca de presença na
+// mensagem, nada cancela na hora — a Julia pergunta.
+const _VAI_E_CITA_CANCELAR_RE =
+  /\bvou\s+sim\b|\bestarei\s+(?:ai|la|presente)\b|\b(?:estou|to)\s+indo\b|\bconfirmo\s+(?:a\s+|minha\s+)?presenca\b|\bpresenca\s+confirmada\b|(?<!\bnao\s)\bdeu\s+certo\b|\bvou\s+comparecer\b|\birei\s+sim\b/;
+// MUDOU DE IDEIA NA MESMA MENSAGEM (rodada 8): "cancela… não, pera, deixa", "cancela. aliás não,
+// mantém", "cancela, mudei de ideia" — o que vem DEPOIS do verbo desfaz o pedido.
+const _RETRATACAO_DEPOIS_RE =
+  /\b(?:pera|perai|ops|alias|na\s+verdade|mudei\s+de\s+ideia|pensando\s+bem|melhor\s+nao|esquece|deixa\s+(?:como\s+esta|quieto|assim|pra\s+la)|mantem|mantenha)\b|\bdeixa\s*[.!]*$/;
+
 function _verboDePedidoValido(t: string): boolean {
   if (_NEGADORES_GERAIS_RE.test(t)) return false;
+  if (_VAI_E_CITA_CANCELAR_RE.test(t)) return false;
   // o paciente CITA o texto do lembrete ("Para cancelar responda Cancelar"): não está pedindo
   if (/\brespond[ae]\b/.test(t) && /\b(?:para|pra)\s+(?:cancelar|desmarcar)\b/.test(t)) return false;
   for (const m of t.matchAll(_VERBO_DE_PEDIDO_RE)) {
@@ -2790,10 +2803,14 @@ function _verboDePedidoValido(t: string): boolean {
     // rodada 6: "sem chance de cancelar", "sem cancelar"; "te falo se cancela", "se precisar
     // cancelar eu ligo" ("se puder cancelar" continua pedido); "queria poder cancelar", "bem que eu queria"
     if (/\bsem\s+(?:\w+\s+){0,2}$/.test(antes)) continue;
+    // rodada 8: "esquece o cancelamento", "desfaz o cancelamento", "cancela o pedido de cancelamento"
+    if (/^(?:cancelamento|desmarcacao)$/.test(m[0]) &&
+        /\b(?:esquec\w+|desfaz\w*|desfac\w+|desconsider\w+|ignor\w+|anul\w+|retir\w+|suspend\w+|revert\w+|cancel\w+)\s+(?:(?:o|a|esse|este|aquele|meu)\s+)?(?:(?:pedido|aviso|solicitacao)\s+d[eo]\s+)?$/.test(antes)) continue;
     // rodada 7: "em hipótese nenhuma cancela", "longe de mim cancelar"
     if (/\b(?:em\s+hipotese\s+(?:nenhuma|alguma)|longe\s+de\s+mim|deus\s+me\s+livre(?:\s+de)?)\s+$/.test(antes)) continue;
     if (/\bse\s+(?:eu\s+)?(?:(?:precis\w+|for|vou|tiver\s+que|tenho\s+que|tiver\s+de)\s+)?$/.test(antes)) continue;
     if (/\b(?:queria|gostaria\s+de|quem\s+me\s+dera)\s+poder\s+$|\bbem\s+q(?:ue)?\s+eu\s+queria\s+$/.test(antes)) continue;
+    if (_RETRATACAO_DEPOIS_RE.test(t.slice(fim))) continue;
     const depois = t.slice(fim, fim + 70);
     if (_CONDICAO_DEPOIS_RE.test(depois) || _MAS_VOU_DEPOIS_RE.test(depois)) continue;
     if (/^[^.!?]{0,20}?\bso\s+se\b/.test(depois) || _MAS_NAO_POSSO_DEPOIS_RE.test(depois)) continue;
@@ -2818,7 +2835,7 @@ function _verboDePedidoValido(t: string): boolean {
 }
 
 const _CANCELAR_HIPOTESE_RE =
-  /\bse\s+eu\s+(?:cancelar|desmarcar)\b|\btalvez\b|\bsera\s+que\b|\bcaso\s+eu\b|\bdesist\w*\s+de\s+(?:cancelar|desmarcar)\b|\b(?:foi|esta|ta|estava|consta|ficou)\s+(?:como\s+)?(?:cancelad|desmarcad)|\bmulta\b|\btaxa\b|(?<!\b(?:tem|tenho|ter|temos)\s)\bcomo\s+(?:eu\s+)?(?:cancel\w*|desmarc\w*|faco)|\b(?:por\s*que|porque|pq)\s+(?:\w+\s+)?(?:cancel\w*|desmarc\w*)|\bpolitica\b|\bquanto\s+tempo\b|\bate\s+quando\b|\b(?:cancelaram|desmarcaram)\b|\bposso\s+(?:\w+\s+)?(?:cancelar|desmarcar)\b|\bda\s+(?:pra|para)\s+(?:cancelar|desmarcar)\s+(?:pelo|no|por|na|pela)\b/;
+  /\bse\s+eu\s+(?:cancelar|desmarcar)\b|\btalvez\b|\bsera\s+que\b|\bcaso\s+eu\b|\bdesist\w*\s+de\s+(?:cancelar|desmarcar)\b|\b(?:foi|esta|ta|estava|consta|ficou)\s+(?:como\s+)?(?:cancelad|desmarcad)|\bmulta\b|\btaxa\b|\bprazo\b|\bregra\b|\bcomo\s+funciona\b|(?<!\b(?:tem|tenho|ter|temos)\s)\bcomo\s+(?:que\s+)?(?:eu\s+)?(?:cancel\w*|desmarc\w*|faco)|\b(?:por\s*que|porque|pq)\s+(?:\w+\s+)?(?:cancel\w*|desmarc\w*)|\bpolitica\b|\bquanto\s+tempo\b|\bate\s+quando\b|\b(?:cancelaram|desmarcaram)\b|\bposso\s+(?:\w+\s+)?(?:cancelar|desmarcar)\b|\bda\s+(?:pra|para)\s+(?:cancelar|desmarcar)\s+(?:pelo|no|por|na|pela)\b/;
 
 /**
  * O cancelar pode fazer o PUT agora, sem perguntar?
@@ -3447,6 +3464,30 @@ export function qualConsultaCancelar(a: {
   /** número que veio do classificador / do estado da conversa */
   idHerdado?: unknown;
   /** consulta da mensagem de confirmação a que o paciente responde */
+  idDaConfirmacao?: unknown;
+  hojeISO: string;
+}): DecisaoDoCancelar {
+  const r = _qualConsultaCancelarBase(a);
+  // UMA SÓ DE PÉ E A FRASE MANDA CANCELAR "A DE <OUTRO DIA>" (rodada 8, 15/12): "a de amanhã eu vou,
+  // a de 22 cancela" — a consulta de 22 não está na lista (outro cadastro, ou já saiu) e cancelar "a
+  // única" cancelava justamente a que o paciente mantinha. Só o designador com número conta: palavra
+  // de ir/ficar com uma só de pé continua sendo explicação (rodada 2, sem laço).
+  if (r.acao === "cancelar" && (a.futuras || []).length === 1) {
+    const c = r.consulta;
+    const t = stripAccents(semMetadados(a.mensagem).toLowerCase());
+    const dia = Number(c.inicio.slice(8, 10));
+    for (const m of t.matchAll(/\ba\s+d[eo]\s+(?:dia\s+)?(\d{1,2})\b(?!\s*(?:h\b|hs\b|horas?\b|:|\/))/g)) {
+      if (Number(m[1]) !== dia) return { acao: "perguntar", consulta: c, por: "herdada" };
+    }
+  }
+  return r;
+}
+
+function _qualConsultaCancelarBase(a: {
+  futuras: ConsultaMarcada[];
+  mensagem: unknown;
+  ultimaDaJulia?: unknown;
+  idHerdado?: unknown;
   idDaConfirmacao?: unknown;
   hojeISO: string;
 }): DecisaoDoCancelar {
