@@ -7146,11 +7146,16 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
           if (!_pacienteC && /^\d+$/.test(String((entities as any).patient_id_da_consulta || ""))) {
             _pacienteC = String((entities as any).patient_id_da_consulta);
           }
-          if (!_pacienteC && _idHerdadoC && supabaseClient) {
+          // Só nas confirmações enviadas a ESTE telefone, nesta clínica: um número de consulta
+          // digitado ou herdado não abre a agenda de outro paciente.
+          const _chaveTelC = chaveDoTelefone(senderPhone);
+          if (!_pacienteC && _idHerdadoC && _chaveTelC && clinicTokenId && supabaseClient) {
             try {
               const { data: _ciC } = await supabaseClient
                 .from("confirmacao_insistencia")
                 .select("patient_id")
+                .eq("clinic_token_id", clinicTokenId)
+                .eq("telefone_chave", _chaveTelC)
                 .eq("attendance_id", Number(_idHerdadoC))
                 .gt("patient_id", 0)
                 .order("created_at", { ascending: false })
@@ -7478,10 +7483,14 @@ Responda APENAS com o nome da subespecialidade, sem explicações.`,
         if (attId && !selectedAtt) {
           try {
             let _pacConf = confirmPatientId || "";
-            if (!_pacConf && supabaseClient) {
+            // só nas confirmações enviadas a ESTE telefone, nesta clínica
+            const _chaveTelF = chaveDoTelefone(senderPhone);
+            if (!_pacConf && _chaveTelF && clinicTokenId && supabaseClient) {
               const { data: _ciConf } = await supabaseClient
                 .from("confirmacao_insistencia")
                 .select("patient_id")
+                .eq("clinic_token_id", clinicTokenId)
+                .eq("telefone_chave", _chaveTelF)
                 .eq("attendance_id", Number(attId))
                 .gt("patient_id", 0)
                 .order("created_at", { ascending: false })
