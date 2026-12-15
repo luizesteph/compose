@@ -2752,7 +2752,15 @@ const _OBJETO_DA_CONSULTA = new Set([
   "semana", "mes",
 ]);
 const _OBJETO_DEPOIS_DO_VERBO_RE =
-  /^\s+(?:(?:o|a|os|as|ess[ea]s?|est[ea]s?|aquel[ea]s?|meus?|minhas?|seus?|suas?|uma?|nossos?|nossas?|proxim[ao]s?|outr[ao]s?|ultim[ao]s?|primeir[ao]s?)\s+)+([a-z]+)/;
+  /^\s+(?:(?:tod[ao]s?\s+)?(?:o|a|os|as|ess[ea]s?|est[ea]s?|aquel[ea]s?|meus?|minhas?|seus?|suas?|uma?|nossos?|nossas?|proxim[ao]s?|outr[ao]s?|ultim[ao]s?|primeir[ao]s?)\s+)+([a-z]+)/;
+// rodada 7: o mesmo objeto SEM artigo ("cancela lembrete", "cancelar mensagens", "cancela envio"),
+// depois de "de/do" ("cancelamento do lembrete", "desisto de esperar", "desisto do convênio") e
+// ANTES do verbo ("os lembretes pode cancelar")
+const _NAO_E_A_CONSULTA = "lembretes?|avisos?|mensage(?:m|ns)|msgs?|notificac\\w+|cadastros?|envios?|recebimento|inscricao|contatos?|sms|e-?mails?|spam|propagandas?|cobrancas?";
+const _OBJETO_SEM_ARTIGO_RE = new RegExp(`^\\s+(?:${_NAO_E_A_CONSULTA})\\b|^\\s+isso\\s+d[aeo]\\b`);
+const _OBJETO_ANTES_DO_VERBO_RE = new RegExp(`^\\s*(?:(?:o|os|a|as|ess[ea]s?|est[ea]s?)\\s+)?(?:${_NAO_E_A_CONSULTA})\\s+(?:\\w+\\s+){0,2}$`);
+const _OBJETO_DEPOIS_DE_DE_RE = /^\s+d[aeo]s?\s+(?:(?:meus?|minhas?|ess[ea]s?|est[ea]s?|noss[ao]s?)\s+)?([a-z]+)/;
+const _DEPOIS_DE_DE_OK = new Set(["ir", "comparecer", "novo", "vez", "vaga", "vagas", "fato", "verdade", "qualquer", "todo", "toda", "forma", "jeito", "maneira", "imediato", "antemao"]);
 // "queria cancelar mas não posso", "…mas já paguei": desejo frustrado, não pedido
 const _MAS_NAO_POSSO_DEPOIS_RE = /^[^.!?]{0,30}?\bmas\s+(?:eu\s+)?(?:nao\s+(?:posso|da|consigo|tem\s+como|quero)|ja\s+paguei)\b/;
 
@@ -2782,6 +2790,8 @@ function _verboDePedidoValido(t: string): boolean {
     // rodada 6: "sem chance de cancelar", "sem cancelar"; "te falo se cancela", "se precisar
     // cancelar eu ligo" ("se puder cancelar" continua pedido); "queria poder cancelar", "bem que eu queria"
     if (/\bsem\s+(?:\w+\s+){0,2}$/.test(antes)) continue;
+    // rodada 7: "em hipótese nenhuma cancela", "longe de mim cancelar"
+    if (/\b(?:em\s+hipotese\s+(?:nenhuma|alguma)|longe\s+de\s+mim|deus\s+me\s+livre(?:\s+de)?)\s+$/.test(antes)) continue;
     if (/\bse\s+(?:eu\s+)?(?:(?:precis\w+|for|vou|tiver\s+que|tenho\s+que|tiver\s+de)\s+)?$/.test(antes)) continue;
     if (/\b(?:queria|gostaria\s+de|quem\s+me\s+dera)\s+poder\s+$|\bbem\s+q(?:ue)?\s+eu\s+queria\s+$/.test(antes)) continue;
     const depois = t.slice(fim, fim + 70);
@@ -2790,6 +2800,15 @@ function _verboDePedidoValido(t: string): boolean {
     if (_OUTRA_COISA_RE.test(depois)) continue;
     // "cancela a do hugo não", "cancela essa não": a oração do pedido termina em "não"
     if (/\bnao(?:\s+(?:k{2,}|rs+|viu|ta|hein|ne))?\s*$/.test(depois.split(/[,;.!?\n]/)[0])) continue;
+    if (_OBJETO_SEM_ARTIGO_RE.test(depois) || _OBJETO_ANTES_DO_VERBO_RE.test(antes)) continue;
+    const depoisDeDe = _OBJETO_DEPOIS_DE_DE_RE.exec(depois);
+    if (depoisDeDe && !_OBJETO_DA_CONSULTA.has(depoisDeDe[1]) && !_DEPOIS_DE_DE_OK.has(depoisDeDe[1]) &&
+        !/^(?:c[o]?n?[sc]u?l?t|horar|agend|atend|sess)/.test(depoisDeDe[1])) continue;
+    // "só cancela se eu avisar", "cancela se eu não aparecer", "cancela caso precise", "cancela
+    // quando eu mandar", "cancela se necessário": condição logo depois do verbo, com qualquer verbo
+    // ("cancela se possível" é cortesia e continua pedido)
+    if (/^[^.!?]{0,30}?\bse\s+eu\s+(?:nao\s+)?[a-z]+/.test(depois) && /\b(?:so|somente|apenas)\b/.test(antes + " " + depois.slice(0, 20))) continue;
+    if (/^\s+(?:(?:so|somente|apenas|unicamente)\s+)?(?:(?:se|caso)\s+(?:(?:eu|ninguem|ele|ela)\s+)?(?:nao\s+)?(?!possivel\b|puder\b|der\b|for\s+possivel\b|nao\s+for\s+incomodo\b)[a-z]+|quando\s+eu\s+[a-z]+)/.test(depois)) continue;
     const objeto = _OBJETO_DEPOIS_DO_VERBO_RE.exec(depois);
     // erro de digitação na palavra da consulta ("cosulta", "horariu", "agendamneto") continua consulta
     if (objeto && !_OBJETO_DA_CONSULTA.has(objeto[1]) && !/^(?:c[o]?n?[sc]u?l?t|horar|agend|atend|sess)/.test(objeto[1])) continue;
@@ -3257,6 +3276,21 @@ function _designaOutraConsulta(
   if (o.numerosSoltos && _NUMERO_POR_EXTENSO_RE.test(t)) return true;
   // "cancela só uma", "cancela o restante" (rodada 6): com duas ou mais de pé, não diz qual
   if (o.numerosSoltos && /\b(?:so|somente|apenas)\s+uma\b|\buma\s+(?:so|delas|das\s+duas)\b|\b(?:restantes?|resto)\b/.test(t)) return true;
+  // rodada 7 — o mesmo no masculino e com demonstrativo, sempre colado ao verbo de cancelar:
+  // "cancela o outro", "aquela outra", "uma outra", "aoutra" ("outro dia", "outra hora" não contam)
+  if (/\b(?:cancel\w*|desmarc\w*)\s+(?:(?:o|a|os|as|um|uma|ess[ea]|est[ea]|aquel[ea])\s+)*a?outr[ao]s?\b(?!\s+(?:dia|data|hora|horario|vez|momento|semana|mes|coisa|compromisso)\b)/.test(t)) return true;
+  // "cancela o mais longe", "esse mais distante", "o que é mais longe" ("o mais rápido possível" é pressa)
+  if (/\b(?:cancel\w*|desmarc\w*)\s+(?:o|os|ess[ea]|est[ea]|aquel[ea])\s+(?:que\s+(?:e|eh|fica|esta|ta)\s+)?mais\s+(?!de\b|rapido\b|breve\b|depressa\b|urgente\b|cedo\s+possivel\b)/.test(t)) return true;
+  // "cancela o da tarde", "essa de tarde", "aquele da manhã": o período tem de ser o desta consulta
+  const periodoDito = /\b(?:cancel\w*|desmarc\w*)\s+(?:o|os|ess[ea]|est[ea]|aquel[ea])\s+d[ae]\s+(tarde|manha|noite)\b/.exec(t);
+  if (periodoDito) {
+    const h = Number((c.hora || "").slice(0, 2));
+    const periodoDela = !c.hora ? "" : h < 12 ? "manha" : h < 18 ? "tarde" : "noite";
+    if (periodoDela !== periodoDito[1]) return true;
+  }
+  // "cancela alguma", "qualquer uma", "uma aí", "o que for", "tanto faz", "cancela tudo": não diz qual
+  if (o.numerosSoltos && (/\b(?:cancel\w*|desmarc\w*)\s+(?:\w+\s+)?(?:alguma|qualquer|sei\s+la|uma\s+ai|o\s+que\s+for)\b|\btanto\s+faz\b/.test(t) ||
+      /\b(?:cancel\w*|desmarc\w*)\s+(?:tudo|todas|todos)\b(?!\s+(?:bem|bom|certo|ok|os|as)\b)/.test(t))) return true;
   // números: valem o dia, o mês, o ano, a hora e o minuto DESTA consulta. CPF, telefone e data
   // completa (quem julga a data é a leitura de datas, acima) ficam de fora.
   const ok = new Set<number>();
